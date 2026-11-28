@@ -1,7 +1,8 @@
 """#101: part-presentation captures to a perceived_scene.v1 document. Offline: sim renders (tests/fixtures), no sim.
 
-Golden documents (tests/fixtures/part_scene/) are compared with a float tolerance: the silhouette fit differs between
-platforms by a few hundredths of a millimetre (macOS and the Linux CI differ by 0.03 mm on a bound). The free-text
+Golden documents (tests/fixtures/part_scene/) are compared with an absolute float tolerance: the silhouette fit differs
+between platforms (macOS against the Linux CI: 0.25 mm on the board position, 0.03 mm on a bound). 1 mm is well inside
+the parts' own bounds (about 5 mm). The free-text
 warnings, which quote fitted numbers, are compared by count. REGEN_PART_SCENE_GOLDEN=1 rewrites them."""
 import ast
 import hashlib
@@ -28,8 +29,8 @@ SWEEP_RIG = sc.RigIdentity(sc.IDENTITY_VERSION, "sim", "FWDCenterLabSivaPool", "
                            "sim-offline", 0, "FWDCenterLabSivaPool.yaml")
 FIXED = {"captured_utc": "2026-11-28T12:00:00Z", "scene_id": "0123456789abcdef0123456789abcdef",
          "created_utc": "2026-11-28T12:00:00Z", "code": ("abcdef1", False)}
-#: relative, and absolute: 0.2 mm in the scene (metres), 0.2 in the annex (millimetres, Lab, scores)
-REL_TOLERANCE, SCENE_ABS, ANNEX_ABS = 0.02, 2e-4, 0.2
+#: absolute: 1 mm in the scene (metres), 1 in the annex (millimetres, Lab); any confidence 0.05
+SCENE_ABS, ANNEX_ABS, CONFIDENCE_ABS = 1e-3, 1.0, 0.05
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +82,8 @@ def close(a, b, where="", abs_tol=SCENE_ABS) -> None:
     """Equal JSON values, floats within TOLERANCE."""
     if isinstance(a, float) or isinstance(b, float):
         assert isinstance(a, (int, float)) and isinstance(b, (int, float)), where
-        assert math.isclose(a, b, rel_tol=REL_TOLERANCE, abs_tol=abs_tol), (where, a, b)
+        tolerance = CONFIDENCE_ABS if where.endswith("confidence") else abs_tol
+        assert math.isclose(a, b, rel_tol=0.0, abs_tol=tolerance), (where, a, b)
     elif isinstance(a, dict):
         assert isinstance(b, dict) and set(a) == set(b), (where, set(a) ^ set(b))
         for key in a:
