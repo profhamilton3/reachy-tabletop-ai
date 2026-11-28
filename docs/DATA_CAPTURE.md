@@ -254,6 +254,14 @@ Run this last in a robot session. Arm at rest on the table, taped 3x3 board clea
    restored instead, as in v4: if that level is unknown nothing is sent, and if it cannot be commanded the
    failure is recorded. A starting `ZERO` *level* cannot be commanded as a level, but its raw integers can be set
    (and `zoom_homing()` exists), which is why v5 restores the integers.
+   **The zoom level is verified too (#100).** After the raw restore each eye's level is read back. If it differs
+   from the starting level and that level can be commanded, the level is set as well, and any raw value the level
+   command moved is set back again. The restore is `ok` **only when the raw zoom, the raw focus and the level all
+   match the start**; otherwise the record says what to set by hand. This matters in the simulator, which keeps
+   the raw integers stable and drives its view from the level: the integers "matched", nothing was sent, and the
+   restore reported ok while the level stayed at IN. A run that started at `ZERO` in the simulator cannot be put
+   back by a command and is reported not restored (restart the sim). The Focus check's *restore* choice uses the
+   same check.
 
 If the viewer is dry-run, the zoom does not change, and the analyser says so. This also measures whether OUT
 is really the widest view. The analyser reports the starting level, the cell pitch of the starting pair and
