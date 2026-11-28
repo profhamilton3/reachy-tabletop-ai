@@ -181,6 +181,32 @@ What still sends a look to `remeasure/reobserve` by R7 under spec_v2 (one look c
   `unknown` and no sufficiency flag matches two dispositions (accept, rework). E has no re-look rule for an unknown
   hole without a flag.
 
+## Into a perceived scene (#101)
+
+`perception/part_scene_adapter.py` turns one analysed part run, the session's empty-board reference and the
+session's head-sweep board pose into a `perceived_scene.v1` document. `SceneMemoryStore` (#85) and the reasoner's
+scene paths (#80) take that document. Sim only.
+
+- **The scene** (validated by `scene_contract`) has one `PerceivedObject` per presented part:
+  - kind: block becomes `cube`;
+  - centre and top-face point, through the board pose into the torso frame;
+  - measured `size_m`, with `size_source: measured`;
+  - the square it stands on;
+  - **provisional** bounds (§1.6: no bounds row exists for this pipeline, so they can refuse but never permit);
+  - provenance: the part bundle's SHA-256, the image hashes of the first capture at the measured zoom, and the neck
+    read-back;
+  - the `RigIdentity`: the head sweep's physical rig, at the part's zoom, calibration and epoch.
+
+  The other squares are `empty` only when nothing else changed against the empty board. A part with an `unknown`
+  kind makes no object, and then every square is `unknown`.
+- **The annex** (`part_scene.v1`, keyed by `scene_id` and object index) carries what the scene contract has no
+  field for: the whole #81 observation (height and width with bounds, hole, orientation, flags, colour), the board
+  position and both bundles' hashes. The wire contract is unchanged; the simulator vendors it.
+- **Refused:** a head sweep of another rig epoch (the rig moved in between), another source, no board pose, an
+  analysis of another bundle, a robot capture, or no capture time.
+- `kind_confidence` is 1 − (the chosen solid's fit cost ÷ the best fit of the other kind), not a detector score.
+  `stereo_*` are 0: there is no stereo matching.
+
 ## Limits that hold today
 
 - **Robot:** there is no lens calibration at zoom OUT or IN (#4), so nothing metric is reported from a robot

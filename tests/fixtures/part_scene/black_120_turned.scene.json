@@ -1,0 +1,153 @@
+{
+  "board": {
+    "bounds_m": [
+      0.00256,
+      0.00256,
+      0.00256
+    ],
+    "fit_rms_mm": 2.56,
+    "poses_used": 5,
+    "position_m": [
+      0.22744,
+      0.0012000000000000001,
+      -0.4112
+    ],
+    "quat_wxyz": [
+      0.9999988735249932,
+      0.0,
+      0.0,
+      -0.0015009825931084104
+    ],
+    "source": "head_sweep_fit",
+    "spread_mm": 1.0
+  },
+  "cells": [
+    {
+      "name": "r1c1",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r1c2",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r1c3",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r2c1",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r2c2",
+      "object_index": 0,
+      "state": "cube"
+    },
+    {
+      "name": "r2c3",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r3c1",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r3c2",
+      "object_index": null,
+      "state": "empty"
+    },
+    {
+      "name": "r3c3",
+      "object_index": null,
+      "state": "empty"
+    }
+  ],
+  "created_utc": "2026-11-28T12:00:00Z",
+  "objects": [
+    {
+      "bounds_coverage": 0.95,
+      "bounds_m": [
+        0.004787,
+        0.004787,
+        0.00463
+      ],
+      "bounds_provisional": true,
+      "calibration_id": "sim-offline",
+      "cell": "r2c2",
+      "centre_m": [
+        0.22756,
+        0.00119,
+        -0.37734
+      ],
+      "depth_iqr_m": 0.0,
+      "kind": "cube",
+      "kind_confidence": 0.9889,
+      "quat_wxyz": null,
+      "size_m": [
+        0.04937,
+        0.04932,
+        0.06772
+      ],
+      "size_source": "measured",
+      "source": {
+        "bundle_sha256": "91efcafe81aaa15c329608fb406c99ac6b2238f5949a59a094981b350a2707b8",
+        "captured_utc": "2026-11-28T12:00:00Z",
+        "left_sha256": "a7d1964c21ebf9aa3efde7cd0eb0f9a681c329ead05be45f8f1b468b10f0d382",
+        "neck_deg": [
+          -0.0,
+          64.784,
+          -0.0
+        ],
+        "pair_id": "black_120_turned-IN-1",
+        "right_sha256": "28fdeefef47c82b456ed5cfb4eac7539241bd537b63399b83d258549655d5d3b"
+      },
+      "stereo_coverage": 0.0,
+      "stereo_samples": 0,
+      "surface_point_m": [
+        0.22756,
+        0.00119,
+        -0.34348
+      ],
+      "yaw_bound_deg": null
+    }
+  ],
+  "off_board": [],
+  "pipeline": {
+    "bounds_model_id": "none",
+    "code_sha": "abcdef1",
+    "depth_method": "silhouette-solid-fit.v1",
+    "detector_labels": [
+      "cube",
+      "cylinder"
+    ],
+    "detector_model_sha256": "2f5b28047c1c0b936271038cee194f3eca350e16d00ba9c83ab1201104462399",
+    "dirty": false,
+    "surface_correction_id": "none"
+  },
+  "rig": {
+    "calibration_id": "sim-offline",
+    "identity_version": 1,
+    "intrinsics_sha256": "sim-offline",
+    "mount_id": "october-2026",
+    "rig_epoch": 0,
+    "rig_layout_id": "FWDCenterLabSivaPool",
+    "scene_name": "FWDCenterLabSivaPool.yaml",
+    "scene_revision": null,
+    "scene_sha256": null,
+    "source": "sim",
+    "zoom_level": "IN"
+  },
+  "scene_id": "0123456789abcdef0123456789abcdef",
+  "schema_version": "perceived_scene.v1",
+  "warnings": [
+    "board yaw is measured from the grid fit (the direction across the grid's rows, far and middle rows) in the torso frame; roll and pitch are assumed level; the board bounds are the observed spread, not a coverage claim",
+    "board yaw -0.17 deg, bound +-0.72 deg",
+    "part presentation (#84): one part, measured by fitting solids to its outline against the empty-board reference; no detector and no stereo matching. Its bounds are provisional (may only refuse). Hole, orientation, colour and the size bounds are in the part_scene.v1 annex."
+  ]
+}

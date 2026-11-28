@@ -1,0 +1,57 @@
+{
+  "parts": [
+    {
+      "board_position_mm": [
+        0.73,
+        0.0
+      ],
+      "measured_at": "IN",
+      "object_index": 0,
+      "observation": {
+        "bundle": {
+          "path": "part-presentation.zip",
+          "sha256": "ad5658d3e767d276990d00c84001b9cd7d1a177633c7bfd07d37a96bf8dd6edf"
+        },
+        "colour": {
+          "confidence": 1.0,
+          "lab_median": [
+            3.64,
+            -0.08,
+            0.13
+          ],
+          "name": "black",
+          "reliable": true
+        },
+        "height_mm": {
+          "bound": 4.4,
+          "value": 65.42
+        },
+        "hole": {
+          "diameter_mm": {
+            "bound": 2.4,
+            "value": 26.0
+          },
+          "state": "present"
+        },
+        "kind": "cylinder",
+        "orientation": "upright",
+        "sufficiency": {
+          "blurred": false,
+          "depth_insufficient": false,
+          "feature_not_visible": false,
+          "lens_unverified": false,
+          "occluded": false,
+          "stale": false
+        },
+        "width_mm": {
+          "bound": 2.31,
+          "value": 50.23
+        }
+      },
+      "part_bundle_sha256": "ad5658d3e767d276990d00c84001b9cd7d1a177633c7bfd07d37a96bf8dd6edf",
+      "reference_bundle_sha256": "f11ea8c886490232fad9889e290d007fdf2834b438eb781109bbee479af69a19"
+    }
+  ],
+  "scene_id": "0123456789abcdef0123456789abcdef",
+  "schema_version": "part_scene.v1"
+}

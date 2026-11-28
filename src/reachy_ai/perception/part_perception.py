@@ -477,6 +477,15 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
         if fit is not None:
             bounds = _bounds(fit, part, reference, primary)
             details["bounds"] = bounds
+            longer, shorter = fit.footprint_m
+            # where the solid stands, in the board frame (origin r2c2's centre, +x far row, +y column 1): for the
+            # perceived-scene adapter (#101)
+            details["solid"] = {"model": fit.model, "x_mm": round(fit.params["x"] * 1000, 2),
+                                "y_mm": round(fit.params["y"] * 1000, 2),
+                                "sigma_x_mm": round(fit.sigma["x"] * 1000, 3),
+                                "sigma_y_mm": round(fit.sigma["y"] * 1000, 3),
+                                "footprint_mm": [round(longer * 1000, 2), round(shorter * 1000, 2)],
+                                "height_mm": round(fit.height_m * 1000, 2)}
             if bounds["height_mm"] > HEIGHT_BOUND_LIMIT_MM:
                 reasons["depth_insufficient"].append(
                     f"the height bound {bounds['height_mm']:.1f} mm is over {HEIGHT_BOUND_LIMIT_MM:.0f} mm")
