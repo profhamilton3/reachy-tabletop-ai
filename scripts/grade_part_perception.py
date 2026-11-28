@@ -51,9 +51,15 @@ def capture_meta(case: dict, zoom: str, number: int) -> dict:
             "frames_received": {e: {"observed_time_ns": stamp} for e in EYES}}
 
 
+#: Offline bundles carry this `entered_utc`, so that a case's SHA-256 is the same on every build (the viewer stamps
+#: the real time; only the grader's offline bundles are pinned).
+OFFLINE_ENTERED_UTC = "2026-11-28T00:00:00Z"
+
+
 def bundle(folder: Path, case: dict, labels: dict, blur: float = 0.0) -> bytes:
     run = CaptureRun(part_presentation_procedure())
     run.set_ground_truth(**labels)
+    run.ground_truth["entered_utc"] = OFFLINE_ENTERED_UTC
     for zoom in ZOOMS:
         frames = {}
         for eye in EYES:
@@ -119,14 +125,15 @@ def configuration_e(observation, design: str, spec_file: str = disposition.SPEC_
 
 def grade_one(job) -> dict:
     cv2.setNumThreads(1)  # one thread a worker: the pool is the parallelism
-    folder, reference, family_rgba, blur = job
+    folder, reference, family_rgba, blur, calibrate = job
     case = json.loads((Path(folder) / "case.json").read_text())
     lying = bool(case["placement"].get("lying"))
     tilted = bool(case["placement"].get("tilt"))
     label = "blurred" if blur else "occluded" if case["set"] == "occluded" else "clear"
     labels = {"design_id": case["design"], "orientation": "lying" if lying else "rotated" if tilted else "upright",
               "top_face_visible": not lying, "observation": label, "spot": case["placement"]["cell"]}
-    result = pp.analyse(bundle(Path(folder), case, labels, blur), reference)
+    data = bundle(Path(folder), case, labels, blur)
+    result = pp.analyse(data, reference, measurement_calibration=calibrate)
     observation = result.observation.to_dict()
     truth = truth_of(case)
     colour_name = expected_colour(case, family_rgba)
@@ -138,6 +145,8 @@ def grade_one(job) -> dict:
     return {"configuration_e": configuration_e(result.observation, case["design"]),
             "configuration_e_by_spec": {version: configuration_e(result.observation, case["design"], name)
                                         for version, name in SPEC_FILES.items()},
+            "part_bundle_sha256": result.details["part_bundle"]["sha256"],
+            "measurement_calibration": result.details["measurement_calibration"],
             "variant": case["variant"], "set": "blur" if blur else case["set"], "blur": blur,
             "case": case["case"], "design": case["design"], "cell": case["placement"]["cell"], "truth": truth,
             "expected_colour": colour_name, "colour_delta_e_raw": delta, "observation": observation,
@@ -287,36 +296,51 @@ def report(rows: list) -> str:
     return "\n".join(lines)
 
 
+def make_jobs(cases: Path, only: str | None = None, calibrate: bool = True, variants: tuple | None = None,
+              sets: tuple | None = None, blurred: bool = True) -> list:
+    """The grading jobs for the cases under `cases`, restricted to `variants` and `sets` (case.json "set") if given."""
+    family_rgba = {}
+    for folder in sorted((cases / "family").glob("up_*_r2c2")):
+        case = json.loads((folder / "case.json").read_text())
+        family_rgba[FAMILY_NAMES[case["design"][4:6]]] = case["rgba"][:3]
+    jobs = []
+    for variant in sorted(p for p in cases.iterdir() if p.is_dir()):
+        if variants is not None and variant.name not in variants:
+            continue
+        empty = json.loads((variant / "_empty" / "case.json").read_text())
+        reference = bundle(variant / "_empty", {**empty, "case": "empty"},
+                           {"design_id": "empty", "orientation": None, "top_face_visible": None,
+                            "observation": None})
+        for folder in sorted(p for p in variant.iterdir() if p.name != "_empty"):
+            if only and only not in folder.name:
+                continue
+            if sets is not None and json.loads((folder / "case.json").read_text())["set"] not in sets:
+                continue
+            jobs.append((str(folder), reference, family_rgba, 0.0, calibrate))
+            parts = folder.name.split("_")
+            if (blurred and variant.name == "black" and parts[0] == "up" and f"PART{parts[1]}" in BLUR_DESIGNS
+                    and parts[2] in ("r2c2", "r3c1", "r2c3")):
+                jobs += [(str(folder), reference, family_rgba, sigma, calibrate) for sigma in BLUR_SIGMAS]
+    return jobs
+
+
+def run_jobs(jobs: list, workers: int = 6) -> list:
+    if workers > 1:
+        with ProcessPoolExecutor(workers) as pool:
+            return list(pool.map(grade_one, jobs, chunksize=2))
+    return [grade_one(job) for job in jobs]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", type=Path, required=True)
     ap.add_argument("--json", type=Path)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--only", help="grade only case names containing this")
+    ap.add_argument("--no-calibration", action="store_true",
+                    help="analyse without the sim measurement calibration (the 'before' run)")
     args = ap.parse_args(argv)
-    family_rgba = {}
-    for folder in sorted((args.cases / "family").glob("up_*_r2c2")):
-        case = json.loads((folder / "case.json").read_text())
-        family_rgba[FAMILY_NAMES[case["design"][4:6]]] = case["rgba"][:3]
-    jobs = []
-    for variant in sorted(p for p in args.cases.iterdir() if p.is_dir()):
-        empty = json.loads((variant / "_empty" / "case.json").read_text())
-        reference = bundle(variant / "_empty", {**empty, "case": "empty"},
-                           {"design_id": "empty", "orientation": None, "top_face_visible": None,
-                            "observation": None})
-        for folder in sorted(p for p in variant.iterdir() if p.name != "_empty"):
-            if args.only and args.only not in folder.name:
-                continue
-            jobs.append((str(folder), reference, family_rgba, 0.0))
-            parts = folder.name.split("_")
-            if (variant.name == "black" and parts[0] == "up" and f"PART{parts[1]}" in BLUR_DESIGNS
-                    and parts[2] in ("r2c2", "r3c1", "r2c3")):
-                jobs += [(str(folder), reference, family_rgba, sigma) for sigma in BLUR_SIGMAS]
-    if args.workers > 1:
-        with ProcessPoolExecutor(args.workers) as pool:
-            rows = list(pool.map(grade_one, jobs, chunksize=2))
-    else:
-        rows = [grade_one(job) for job in jobs]
+    rows = run_jobs(make_jobs(args.cases, args.only, calibrate=not args.no_calibration), args.workers)
     text = report(rows)
     print(text)
     if args.json:
