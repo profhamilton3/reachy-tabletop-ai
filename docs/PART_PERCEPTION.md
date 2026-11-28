@@ -178,8 +178,9 @@ What still sends a look to `remeasure/reobserve` by R7 under spec_v2 (one look c
 - The **hole diameter** is now the main cause in the coloured scenes: it reads about 1.2 mm wide, and its bound
   against the ± 4 mm tolerance leaves little room. **Width** (± 3 mm against a bound of about ± 2.3) is next.
 - Two looks (PART220 on r3c3, family and seed 7) were refused `spec_unknown` by R5: a tall cylinder with the hole
-  `unknown` and no sufficiency flag matches two dispositions (accept, rework). E has no re-look rule for an unknown
-  hole without a flag.
+  `unknown` and no sufficiency flag matches two dispositions (accept, rework). Under rules_v3 (owner, 2026-11-28),
+  R11 re-looks at them instead (remeasure/reobserve, then refer after two looks); nothing else of the 428 graded looks
+  changes.
 
 ## Into a perceived scene (#101)
 
