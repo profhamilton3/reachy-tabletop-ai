@@ -262,7 +262,7 @@ flags a restore that failed, was a dry run, was not run, or had no known startin
 refocus at each level and the exact lens restore of a v5 run ("lens restored exactly: left zoom 270, focus 331;
 ..."). It groups pairs by each capture's own zoom read-back, not by step.
 
-### Part presentation (v1, #84)
+### Part presentation (v2, #84)
 
 One printed part (or another object) at the marked spot, square **r2c2**, seen from `board_view` at zoom OUT and IN.
 The procedure copies the Zoom field-of-view check: the starting zoom, raw zoom and focus are read first and put back
@@ -274,14 +274,32 @@ exactly at the end. Head and lens commands only, through the same confirm ticks 
    offline analyser needs it.
 2. For each part: place it **flat on r2c2**, keep hands and everything else off the board, and press *Record ground
    truth* (design id, orientation, whether the top face is visible, and the label clear, blurred or occluded).
+   Orientation: *upright* is standing on its end face, turned any way about the vertical (a turn is yaw, not an
+   orientation); *lying* is on a side face; *rotated* is tilted, resting on no face (leaning on an edge).
    Capture is refused until it is recorded, and it cannot change once a pair is captured.
 3. *Read zoom*, move the head to `board_view`, *Capture*.
-4. For **OUT**, then **IN**: confirm and *Set zoom*, wait; confirm and *Refocus on the board*; *Capture* twice
-   without touching anything.
+4. For **OUT**, then **IN**: confirm and *Set zoom*, wait; confirm and *Lock focus*; *Capture* twice without
+   touching anything.
 5. Head to neutral, then *Restore zoom*.
 6. *Analyze part* (viewer), or *Download capture bundle* and run it offline.
 
-About 3 minutes per part, **plus about two minutes for each of the two refocus sweeps** on the robot.
+About 3 minutes per part. **The focus is swept once per zoom per session, then locked** (owner decision,
+2026-11-28; v1 swept at every zoom of every part, about two minutes each on the robot):
+
+- *Lock focus* looks up the viewer's **session lock** for that zoom. With none yet, it sweeps (about two minutes on
+  the robot) and keeps the result. Any live Focus check or Zoom FOV sweep at that zoom fills the lock as well, so a
+  Focus check run first saves the sweep.
+- With a lock, it sets each eye's locked focus back (one command, only if the zoom command moved it) and measures the
+  board's sharpness (variance of the Laplacian over the board region, as the Focus check does). Only an eye whose
+  board is **under 80 % as sharp** as when it was focused is swept again, and the lock takes the new value. The 80 %
+  is **provisional** (`procedures.REFOCUS_SHARE`), not yet measured on the robot.
+- Every *Lock focus* records per eye: the outcome (`locked`, `first_focus`, `refocused`, `dry_run` or
+  `command_failed`), the lock used, the sharpness share, and the lens state (zoom level, raw zoom, raw focus) before
+  and after. `capture.json` has them under `focus_lock`.
+- The lock lives as long as the viewer. A *Home lens* clears it (positions are counted from new end stops), a lock
+  taken at another raw zoom is not used, and `DELETE /api/stereo/focus-lock` forgets it (sends nothing). The
+  procedures listing (`/api/stereo/procedures`) shows it.
+- The exact lens restore at the end is unchanged; the next part sets the locked focus again.
 
 `ground_truth.json` in the bundle holds your labels. It is for grading only: the analysers never open it. The
 method, what it can and cannot tell, and its measured sim accuracy are in `docs/PART_PERCEPTION.md`.

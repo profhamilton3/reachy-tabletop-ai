@@ -15,10 +15,13 @@ Method (part_geometry, part_hole, part_colour):
   4. the top face rectified from the fitted solid, and tested for a round edge (a hole);
   5. sufficiency flags, and the colour over the part's pixels against the board's white.
 
-Orientation: "upright" is a square or round footprint with its axis vertical (any turn about it); "lying" is a side
-face down (a non-square footprint, or a horizontal cylinder); "unknown" when no solid fits. "rotated" is in the
-contract but this analyser never reports it: it fits no tilted solid, and a tilted part comes out "unknown".
-A block whose three sizes are equal cannot be told from lying.
+Orientation (owner definition, #84, 2026-11-28; the contract's `Observation` states it too): a part resting on its
+end face is "upright", at any turn about the vertical (that turn is yaw, not an orientation); resting on a side face
+it is "lying"; "rotated" is a TILTED part, resting on no face (on an edge, or propped). This analyser reports
+"rotated" only when it can tell a tilt, and it cannot yet: it fits no tilted solid (ORIENTATIONS_REPORTED). A tilted
+part explains no fitted solid, so it comes out "unknown" (24 of 24 tilted sim cases, 30 and 45 degrees). Here
+"upright" is a square or round footprint with its axis vertical; "lying" a non-square footprint or a horizontal
+cylinder. A block whose three sizes are equal cannot be told from lying.
 
 The height and width bounds are `floor + half the spread over where the edge is put + half the spread between the
 two captures + 2 sigma of the fit`. The floors were set on the SIMULATOR's development cases (upright, clear) and
@@ -69,6 +72,9 @@ OTHER_CHANGE_SHARE = 0.3               # other changed area on the board, agains
 CAPTURE_MOVE_LIMIT_M = 0.006           # the part's centre between the two captures
 SKEW_LIMIT_MS = 500.0
 TOP_FACE_VISIBLE = 0.9
+#: What `choose` can say. "rotated" (a tilt) is left out until a tilted solid is fitted: a part whose tilt cannot be
+#: measured is "unknown", never "rotated" by elimination.
+ORIENTATIONS_REPORTED = ("upright", "lying", "unknown")
 
 
 class PartRefused(ValueError):
@@ -272,7 +278,7 @@ def kind_of(model: str) -> str:
 
 
 def choose(fits: dict) -> tuple:
-    """(the chosen fit or None, kind, orientation, why)."""
+    """(the chosen fit or None, kind, orientation, why). The orientation is one of ORIENTATIONS_REPORTED."""
     ranked = sorted(fits.values(), key=lambda f: f.cost)
     best = ranked[0]
     if best.cost > COST_LIMIT or best.iou < IOU_LIMIT:

@@ -52,6 +52,7 @@ from reachy_ai.perception.procedures import (
     HEALTH_RECORD_ONLY_KINDS,
     PROCEDURES,
     CaptureRun,
+    FocusLock,
     FocusNotConfirmed,
     FocusRefused,
     GripperNotConfirmed,
@@ -280,6 +281,8 @@ def create_app(settings: StereoSettings, service: StereoService | None = None, d
     # --- Data capture: operator procedures (camera and neck only, never arms; the run lives in memory) ---
     run_lock = threading.Lock()
     app.state.run = None
+    # Focus once per zoom per session, then lock the lens (#84 owner decision): every run shares this viewer's lock
+    app.state.focus_lock = FocusLock()
 
     def current_run():
         if app.state.run is None:
@@ -292,7 +295,15 @@ def create_app(settings: StereoSettings, service: StereoService | None = None, d
                 "zoom_commands": "live" if camera.settings.zoom_commands else "dry-run",
                 "head_motion": camera.head_motion_mode(),
                 "gripper_motion": camera.gripper_motion_mode(),
-                "head_presets": {name: list(angles) for name, angles in HEAD_PRESETS.items()}}
+                "head_presets": {name: list(angles) for name, angles in HEAD_PRESETS.items()},
+                "focus_lock": app.state.focus_lock.describe()}
+
+    @app.delete("/api/stereo/focus-lock")
+    def focus_lock_clear():
+        """Forget the session's locked focus at every zoom: the next Part presentation sweeps again. Sends nothing."""
+        with run_lock:
+            app.state.focus_lock.clear()
+            return app.state.focus_lock.describe()
 
     @app.get("/api/stereo/capture-run")
     def run_state():
@@ -325,6 +336,7 @@ def create_app(settings: StereoSettings, service: StereoService | None = None, d
                 raise HTTPException(409, precapture.refusal_text(report))
         # the robot host is one more name the inventory's redaction pass removes
         run = CaptureRun(chosen, redact_hosts=(settings.robot_host,) if settings.source == "robot" else (),
+                         focus_lock=app.state.focus_lock,
                          precapture=report)
         with run_lock:
             app.state.run = run

@@ -795,3 +795,145 @@ def test_the_viewer_redacts_node_names_that_look_like_hosts():
     run.redact_hosts = ("reachy",)
     after, _ = run.redacted_nuc()
     assert after[0]["camera_focus"]["commands"][0]["stdout"] == "/reachy_focus\n/reachy\n"
+
+
+# --- Part presentation v2: focus once per zoom per session, then lock (#84 owner decision, 2026-11-28) ----------
+
+#: The fake lens's sharpest focus per raw zoom (FakeLens.set_level presets: OUT 60, IN 457), inside Pollen's range.
+PEAK_AT = {60: 400, 457: 120, 270: 331}
+
+
+def by_zoom(shift=0, width=25.0):
+    return lambda eye, focus, zoom: 50.0 + 1000.0 * np.exp(-(((focus - PEAK_AT.get(zoom, 331) - shift) / width) ** 2))
+
+
+class LensZoom:
+    """A ZoomSetter over the fake lens: a level command moves its raw zoom and focus to the level's preset."""
+
+    def __init__(self, lens):
+        self.lens, self.dry_run = lens, lens.dry_run
+
+    def set_both(self, level):
+        return self.lens.set_level(level)
+
+    def read_both(self):
+        return [{"eye": e, "level": self.lens.state[e]["zoom_level"]} for e in ("left", "right")]
+
+
+def part_run(lens, lock, restore=True):
+    run = proc.CaptureRun(proc.get_procedure("part_presentation"), focus_lock=lock)
+    run.set_ground_truth(design_id="PART221", orientation="upright", top_face_visible=True, observation="clear")
+    run.apply_zoom("zoom_start", LensZoom(lens), False, lens=lens)
+    for step in ("zoom_out", "zoom_in"):
+        run.apply_zoom(step, LensZoom(lens), True, lens=lens)
+        assert "not been locked" in run.capture_blocker(step)
+        with pytest.raises(proc.FocusNotConfirmed):
+            run.apply_focus(step, lens, False)
+        run.apply_focus(step, lens, True)
+        assert run.capture_blocker(step) is None
+        run.add_capture(step, meta(step, zoom=step.split("_")[1].upper()), jpeg(), jpeg())
+    if restore:
+        run.apply_zoom("zoom_restore", LensZoom(lens), True, lens=lens)
+    return run
+
+
+def locks(run, step):
+    """The step's lock records (the refused attempt without a confirm is recorded too)."""
+    return [r for r in run.focus_results[step] if r["action"] == "lock"]
+
+
+def outcomes(run):
+    return {step: [r["outcome"] for r in locks(run, step)] for step in ("zoom_out", "zoom_in")}
+
+
+def focus_commands(lens):
+    return sum(call[0] == "set_focus" for call in lens.calls)
+
+
+def test_part_v2_sweeps_once_per_zoom_then_only_sets_the_locked_focus_and_checks_the_board():
+    lens, lock = FakeLens(by_zoom(), state=INTER), proc.FocusLock()
+    first = part_run(lens, lock)
+    assert outcomes(first) == {"zoom_out": ["first_focus"] * 2, "zoom_in": ["first_focus"] * 2}
+    assert {level: {e: abs(v["focus"] - PEAK_AT[v["zoom"]]) <= 1 for e, v in eyes.items()}
+            for level, eyes in lock.levels.items()} == {"OUT": {"left": True, "right": True},
+                                                        "IN": {"left": True, "right": True}}
+    assert all(v["source"] == "part_presentation" and v["outcome"] == "applied"
+               for eyes in lock.levels.values() for v in eyes.values())
+    swept = focus_commands(lens)
+    assert swept > 40  # two zooms, two eyes, a coarse and a fine scan each
+    assert lens.state == INTER  # the exact restore still ends the run
+
+    second = part_run(lens, lock)
+    assert outcomes(second) == {"zoom_out": ["locked"] * 2, "zoom_in": ["locked"] * 2}
+    # the level preset moved the focus off the locked value: one set per eye and zoom, and no sweep
+    assert focus_commands(lens) - swept == 4 + 2  # plus the restore's focus on each eye
+    record = locks(second, "zoom_in")[0]
+    assert record["lens_before"]["focus"] == 70 and record["lens_after"]["focus"] == lock.levels["IN"]["left"]["focus"]
+    assert record["share"] >= proc.REFOCUS_SHARE and record["provisional"] is True and "sweep" not in record
+    summary = json.loads(second.bundle_files()["capture.json"])
+    assert [r["outcome"] for r in summary["focus_lock"]["zoom_out"]] == ["locked", "locked"]
+    assert summary["focus_lock"]["zoom_in"][1]["lens_after"] == {**lens.state["right"], "focus": lock.levels["IN"][
+        "right"]["focus"], "zoom": 457, "zoom_level": "IN"}
+
+
+def test_a_soft_board_refocuses_that_zoom_and_updates_the_lock():
+    lens, lock = FakeLens(by_zoom(), state=INTER), proc.FocusLock()
+    part_run(lens, lock)
+    before = lock.levels["IN"]["left"]["focus"]
+    lens.model = by_zoom(shift=30)  # the lens drifted: the locked focus is now well off the peak
+    run = part_run(lens, lock)
+    assert outcomes(run) == {"zoom_out": ["refocused"] * 2, "zoom_in": ["refocused"] * 2}
+    record = locks(run, "zoom_in")[0]
+    assert record["share"] < proc.REFOCUS_SHARE and record["sweep"]["outcome"] == "applied"
+    assert "as sharp as when focused" in record["note"]
+    assert abs(lock.levels["IN"]["left"]["focus"] - (before + 30)) <= 2
+
+
+def test_the_focus_check_result_is_reused_and_a_homing_voids_the_lock():
+    lens, lock = FakeLens(by_zoom(), state=INTER), proc.FocusLock()
+    lens.set_level("OUT")
+    check = proc.CaptureRun(proc.get_procedure("focus_check"), focus_lock=lock)
+    check.apply_focus("focus_read", lens)
+    check.apply_focus("focus_sweep", lens, True)
+    assert set(lock.levels) == {"OUT"} and lock.levels["OUT"]["left"]["source"] == "focus_check"
+    lens.set_level("INTER")
+    run = part_run(lens, lock, restore=False)
+    assert outcomes(run) == {"zoom_out": ["locked"] * 2, "zoom_in": ["first_focus"] * 2}
+    check.apply_focus("focus_homing", lens, True)
+    assert lock.levels == {}
+
+
+def test_a_dry_run_locks_nothing_and_another_raw_zoom_is_not_the_locked_one():
+    lens, lock = FakeLens(by_zoom(), state=INTER, dry_run=True), proc.FocusLock()
+    run = proc.CaptureRun(proc.get_procedure("part_presentation"), focus_lock=lock)
+    run.set_ground_truth(design_id="PART221", orientation="upright", top_face_visible=True, observation="clear")
+    lens.state = {e: {"zoom_level": "OUT", "zoom": 60, "focus": 455} for e in ("left", "right")}
+    records = run.apply_focus("zoom_out", lens, True)
+    assert [r["outcome"] for r in records] == ["dry_run", "dry_run"] and lock.levels == {}
+    assert focus_commands(lens) == 0
+    lock.levels["OUT"] = {"left": {"focus": 400, "zoom": 61, "sharpness": 1000.0}}
+    assert lock.get("OUT", "left", 60) is None and lock.get("OUT", "left", 61)["focus"] == 400
+    assert lock.get("OUT", "right", 60) is None and lock.get(None, "left", 61) is None
+
+
+def test_a_lens_at_another_level_gets_no_locked_focus():
+    lens, lock = FakeLens(by_zoom(), state=INTER), proc.FocusLock()
+    lock.levels["OUT"] = {e: {"focus": 400, "zoom": 60, "sharpness": 1000.0} for e in ("left", "right")}
+    run = proc.CaptureRun(proc.get_procedure("part_presentation"), focus_lock=lock)
+    records = run.apply_focus("zoom_out", lens, True)  # the zoom command never happened: the lens is at INTER
+    assert all(r["outcome"] == "first_focus" and "not OUT" in r["note"] for r in records)
+
+
+def test_the_viewer_shares_one_lock_across_runs_and_can_forget_it():
+    service, http = viewer(source="sim", level="OUT")
+    with http as client:
+        listing = client.get("/api/stereo/procedures").json()
+        assert listing["focus_lock"]["levels"] == {} and listing["focus_lock"]["refocus_share"] == proc.REFOCUS_SHARE
+        app = http.app
+        app.state.focus_lock.levels["OUT"] = {"left": {"focus": 1, "zoom": None, "sharpness": 1.0}}
+        client.post("/api/stereo/capture-run", json={"procedure": "part_presentation"})
+        assert app.state.run.focus_lock is app.state.focus_lock
+        client.post("/api/stereo/capture-run", json={"procedure": "focus_check"})
+        assert app.state.run.focus_lock is app.state.focus_lock
+        assert client.delete("/api/stereo/focus-lock").json()["levels"] == {}
+        assert app.state.focus_lock.levels == {}

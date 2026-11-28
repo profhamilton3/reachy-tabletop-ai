@@ -116,9 +116,9 @@ def test_part_procedure_copies_the_zoom_check_structure_and_moves_only_head_and_
     part, zoom = proc.get_procedure("part_presentation"), proc.get_procedure("zoom_fov")
     assert part.steps[0] == zoom.steps[0] and part.steps[-1] == zoom.steps[-1]  # the exact lens restore
     assert part.steps[-2] == zoom.steps[-2]
-    assert [(s.zoom, s.focus, s.capture) for s in part.steps[1:-2]] == [("OUT", "sweep", True),
-                                                                        ("IN", "sweep", True)]
-    assert part.captures_per_step == 2 and part.kind == "part"
+    assert [(s.zoom, s.focus, s.capture) for s in part.steps[1:-2]] == [("OUT", "lock", True),
+                                                                        ("IN", "lock", True)]
+    assert part.captures_per_step == 2 and part.kind == "part" and part.version == "2"
     assert {s.head for s in part.steps if s.head} == {"board_view", "neutral"}
     assert not any(s.gripper or s.teach or s.sound or s.inventory for s in part.steps)
 
@@ -183,6 +183,40 @@ def test_a_lying_part_is_never_called_upright_and_hides_its_top_face(analysed):
     observation = analysed("black_220_lying").observation
     assert observation.orientation == "lying" and observation.hole.state == "unknown"
     assert observation.sufficiency.feature_not_visible
+
+
+def test_a_tilted_part_is_rotated_by_definition_but_reported_unknown_since_no_tilt_is_measured(analysed):
+    """Owner, 2026-11-28: rotated = tilted, resting on no face. The analyser fits no tilted solid, so it cannot tell a
+    tilt: the part leaning 30 degrees on an edge is unknown, never upright, lying or (by elimination) rotated."""
+    case = case_of("black_220_tilted")
+    assert grader.truth_of(case)["orientation"] == "rotated" and case["placement"]["tilt"] == 30.0
+    observation = analysed("black_220_tilted").observation
+    assert (observation.kind, observation.orientation) == ("unknown", "unknown")
+    assert observation.sufficiency.feature_not_visible and observation.hole.state == "unknown"
+    assert pp.ORIENTATIONS_REPORTED == ("upright", "lying", "unknown")
+    assert set(pp.ORIENTATIONS_REPORTED) | {"rotated"} == set(c.ORIENTATIONS)
+    health = c.health_from_report({"format_version": 1, "passed": True, "checked_utc": "2026-11-28T00:00:00Z",
+                                   "failed": []})
+    request = c.Request("req-1", "2026-11-28T00:00:00Z", "perceived", "sim", (), 0,
+                        c.Case("case-1", "development", "PART220", "PART220-A", "lot-1"), health, observation, None)
+    decision = p.decide(request, p.load_policy(), "E", "0" * 40)
+    assert (decision.disposition, decision.remeasure_route) == ("remeasure", "reobserve")
+
+
+def test_a_turn_about_the_vertical_is_yaw_and_the_part_stays_upright(analysed):
+    case = case_of("black_120_turned")
+    assert case["placement"]["yaw"] == 45.0 and grader.truth_of(case)["orientation"] == "upright"
+    observation = analysed("black_120_turned").observation
+    assert (observation.kind, observation.orientation) == ("block", "upright")
+    assert_height(observation.height_mm, 69.85)
+    assert abs(observation.width_mm.value - 49.2) <= observation.width_mm.bound
+
+
+def test_the_orientation_definition_is_written_where_producers_and_readers_look():
+    for text in (c.Observation.__doc__, pp.__doc__, (ROOT / "docs" / "PART_PERCEPTION.md").read_text()):
+        flat = " ".join(text.split())
+        assert "tilted" in flat and "yaw" in flat and "resting on no face" in flat.replace("rests on no face",
+                                                                                           "resting on no face")
 
 
 def test_the_observation_goes_into_the_request_and_configuration_e_reads_it(reference):
