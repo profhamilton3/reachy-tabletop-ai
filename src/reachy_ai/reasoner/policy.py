@@ -14,6 +14,10 @@ observation.orientation, observation.width_mm, case.expected_design_id and twin.
 none of them. No configuration reads observation.colour or twin.part_pose. `load_policy(rules_file=RULES_V1_FILE)`
 loads the earlier rules.
 
+The default spec file is spec_v2 (owner decision on #84, 2026-11-28): spec_v1 with the provisional height tolerance
+widened from +-5 to +-8 mm. Only R7 (nominal_size, configuration E) reads that tolerance.
+`load_policy(spec_file=SPEC_V1_FILE)` loads the earlier spec.
+
 A decision's first reason is the rule or gate that decided it. A further reason records a check that was skipped,
 or, after a gate's refusal, the disposition that could not be carried out.
 """
@@ -29,8 +33,9 @@ import yaml
 from reachy_ai.reasoner import contract as c
 
 POLICY_DIR = Path(__file__).resolve().parents[3] / "config" / "disposition"
-SPEC_FILE, RULES_FILE, SPLIT_FILE = "spec_v1.yaml", "rules_v2.yaml", "split_v0.yaml"
+SPEC_FILE, RULES_FILE, SPLIT_FILE = "spec_v2.yaml", "rules_v2.yaml", "split_v0.yaml"
 RULES_V1_FILE = "rules_v1.yaml"  # superseded, kept for traceability
+SPEC_V1_FILE = "spec_v1.yaml"    # superseded (height tolerance +-5 mm), kept for traceability
 
 SHAPES = ("block", "cylinder")
 HEIGHT_CLASSES = ("short", "tall")

@@ -409,6 +409,15 @@ class Colour(_Record):
 
 @dataclass(frozen=True)
 class Observation(_Record):
+    """What was perceived of one part.
+
+    `orientation` (owner definition, #84, 2026-11-28):
+      - "upright": resting on its end face. A turn about the vertical is still upright: that turn is yaw, not an
+        orientation, and no field here records it.
+      - "lying": resting on a side face.
+      - "rotated": tilted, resting on no face (leaning on an edge, or propped).
+      - "unknown": not told. A producer reports "rotated" only when it can tell a tilt; otherwise "unknown".
+    """
     kind: str                          # "block" | "cylinder" | "unknown"
     height_mm: Optional[Measurement]   # null: not measured
     width_mm: Optional[Measurement]

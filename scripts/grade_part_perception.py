@@ -99,13 +99,18 @@ def expected_colour(case: dict, family_rgba: dict) -> str:
     return name
 
 
-def configuration_e(observation, design: str) -> dict:
+#: Configuration E is reported under each spec version: the default (spec_v2, height +-8 mm) and spec_v1 (+-5 mm),
+#: so that the effect of the owner's 2026-11-28 decision shows on the same looks.
+SPEC_FILES = {"spec_v2": disposition.SPEC_FILE, "spec_v1": disposition.SPEC_V1_FILE}
+
+
+def configuration_e(observation, design: str, spec_file: str = disposition.SPEC_FILE) -> dict:
     """What configuration E makes of this look: the first one of a healthy cell, with no twin block."""
     health = c.Health(True, c.PrecaptureSummary(1, True, "2026-11-28T00:00:00Z", ()))
     request = c.Request("req-grade", "2026-11-28T00:00:00Z", "perceived", "sim", (), 0,
                         c.Case("case-grade", "development", design, design + "-A", "lot-grade"), health,
                         observation, None)
-    policy = disposition.load_policy()
+    policy = disposition.load_policy(spec_file=spec_file)
     decision = disposition.decide(request, policy, "E", "0" * 40)
     row = policy.spec.design(design)
     return {"disposition": decision.disposition, "refusal": decision.refusal, "route": decision.remeasure_route,
@@ -117,8 +122,9 @@ def grade_one(job) -> dict:
     folder, reference, family_rgba, blur = job
     case = json.loads((Path(folder) / "case.json").read_text())
     lying = bool(case["placement"].get("lying"))
+    tilted = bool(case["placement"].get("tilt"))
     label = "blurred" if blur else "occluded" if case["set"] == "occluded" else "clear"
-    labels = {"design_id": case["design"], "orientation": "lying" if lying else "upright",
+    labels = {"design_id": case["design"], "orientation": "lying" if lying else "rotated" if tilted else "upright",
               "top_face_visible": not lying, "observation": label, "spot": case["placement"]["cell"]}
     result = pp.analyse(bundle(Path(folder), case, labels, blur), reference)
     observation = result.observation.to_dict()
@@ -130,6 +136,8 @@ def grade_one(job) -> dict:
         # like for like: the sim's reference keeps the clipped pixels and uses no white balance
         delta = round(float(np.linalg.norm(np.subtract(colour["lab_raw_all"], REFERENCE_LAB[colour_name]))), 1)
     return {"configuration_e": configuration_e(result.observation, case["design"]),
+            "configuration_e_by_spec": {version: configuration_e(result.observation, case["design"], name)
+                                        for version, name in SPEC_FILES.items()},
             "variant": case["variant"], "set": "blur" if blur else case["set"], "blur": blur,
             "case": case["case"], "design": case["design"], "cell": case["placement"]["cell"], "truth": truth,
             "expected_colour": colour_name, "colour_delta_e_raw": delta, "observation": observation,
@@ -233,6 +241,13 @@ def report(rows: list) -> str:
             lines.append("  height when measured: " + stats(
                 [r["observation"]["height_mm"]["value"] - r["truth"]["height_mm"] for r in got]))
     for variant in variants:
+        chosen = [r for r in rows if r["set"] == "tilted" and r["variant"] == variant]
+        if chosen:  # leaning on an edge: "rotated" by the owner's definition (2026-11-28)
+            said = {o: sum(r["observation"]["orientation"] == o for r in chosen) for o in c.ORIENTATIONS}
+            lines.append(f"== tilted / {variant}: orientation rotated {said['rotated']}, unknown {said['unknown']}, "
+                         f"UPRIGHT (wrong) {said['upright']}, LYING (wrong) {said['lying']} of {len(chosen)}; "
+                         f"truth rotated {sum(r['truth']['orientation'] == 'rotated' for r in chosen)}")
+    for variant in variants:
         chosen = [r for r in rows if r["set"] == "occluded" and r["variant"] == variant]
         if chosen:
             silent = [r for r in chosen if not any(r["observation"]["sufficiency"][f]
@@ -240,19 +255,29 @@ def report(rows: list) -> str:
             lines.append(f"== occluded / {variant}: occluded flag "
                          f"{sum(r['observation']['sufficiency']['occluded'] for r in chosen)}/{len(chosen)}; no "
                          f"blocking flag at all {len(silent)}: {[r['case'] for r in silent]}")
-    for variant in variants:
-        chosen = [r for r in rows if r["set"] == "upright" and r["variant"] == variant]
-        if not chosen:
-            continue
-        decided = [r for r in chosen if r["configuration_e"]["disposition"] in ("accept", "reject", "rework")]
-        tally = {}
-        for r in chosen:
-            e = r["configuration_e"]
-            key = e["refusal"] or (e["disposition"] + (f"/{e['route']}" if e["route"] else "")) + f" by {e['rule']}"
-            tally[key] = tally.get(key, 0) + 1
-        right = sum(r["configuration_e"]["disposition"] == r["configuration_e"]["spec_disposition"] for r in decided)
-        lines.append(f"== configuration E on upright / {variant}: decided {len(decided)}/{len(chosen)}, of which as "
-                     f"the spec says {right}; outcomes {dict(sorted(tally.items()))}")
+    for version in SPEC_FILES:
+        for group in ("upright", "yaw"):
+            for variant in variants:
+                chosen = [r for r in rows if r["set"] == group and r["variant"] == variant]
+                if not chosen:
+                    continue
+
+                def e_of(r, version=version):
+                    return (r.get("configuration_e_by_spec") or {}).get(version) or r["configuration_e"]
+
+                decided = [r for r in chosen if e_of(r)["disposition"] in ("accept", "reject", "rework")]
+                # a design whose spec disposition is remeasure is never "decided": it is remeasured by design
+                decidable = [r for r in chosen if e_of(r)["spec_disposition"] != "remeasure"]
+                tally = {}
+                for r in chosen:
+                    e = e_of(r)
+                    key = (e["refusal"] or (e["disposition"] + (f"/{e['route']}" if e["route"] else ""))) + \
+                        f" by {e['rule']}"
+                    tally[key] = tally.get(key, 0) + 1
+                right = sum(e_of(r)["disposition"] == e_of(r)["spec_disposition"] for r in decided)
+                lines.append(f"== configuration E ({version}) on {group} / {variant}: decided {len(decided)}/"
+                             f"{len(chosen)} ({len(decided)}/{len(decidable)} of the designs the spec decides), of "
+                             f"which as the spec says {right}; outcomes {dict(sorted(tally.items()))}")
     blurred = [r for r in rows if r["set"] == "blur"]
     for sigma in BLUR_SIGMAS:
         chosen = [r for r in blurred if r["blur"] == sigma]

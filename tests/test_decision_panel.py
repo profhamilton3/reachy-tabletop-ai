@@ -163,7 +163,7 @@ def test_by_default_the_ai_reasoner_is_off_and_the_state_writes_nothing(make_vie
     assert state["learning"] is False and state["awaiting_rating"] == []
     assert state["required_adjudication_fields"] == list(s.REQUIRED_ADJUDICATION_FIELDS)
     assert state["appendix_a_fields"] == list(c.APPENDIX_A_FIELDS)
-    for kind, name in (("spec", "spec_v1.yaml"), ("rules", "rules_v2.yaml"), ("prompt", "prompt_v1.md"),
+    for kind, name in (("spec", "spec_v2.yaml"), ("rules", "rules_v2.yaml"), ("prompt", "prompt_v1.md"),
                        ("split", "split_v0.yaml")):
         entry = state["policy"][kind]
         assert entry["file"] == name and entry["version"] == Path(name).stem
@@ -533,16 +533,16 @@ def test_only_committed_listed_and_loadable_versions_can_be_chosen(make_viewer, 
     for files, phrase in (({"prompt": "prompt_v2.md"}, "untracked"), ({"rules": "rules_v1.yaml"}, "modified")):
         response = choose(viewer, **files)
         assert response.status_code == 409 and phrase in response.json()["detail"]
-    (policy_repo / "spec_v2.yaml").write_text("version: spec_v2\n")
-    git(policy_repo, "add", "prompt_v2.md", "spec_v2.yaml")
+    (policy_repo / "spec_v3.yaml").write_text("version: spec_v3\n")
+    git(policy_repo, "add", "prompt_v2.md", "spec_v3.yaml")
     git(policy_repo, "commit", "-qm", "more")
-    broken = choose(viewer, prompt="prompt_v2.md", spec="spec_v2.yaml")
+    broken = choose(viewer, prompt="prompt_v2.md", spec="spec_v3.yaml")
     assert broken.status_code == 422 and "Not applied" in broken.json()["detail"]
     for files in ({"rules": "../disposition/rules_v2.yaml"}, {"rules": "spec_v1.yaml"}, {"model": "x"}):
         assert choose(viewer, **files).status_code == 422
     state = viewer.get("/api/disposition/state").json()
     assert {k: v["file"] for k, v in state["policy"].items()} == {
-        "spec": "spec_v1.yaml", "rules": "rules_v2.yaml", "prompt": "prompt_v1.md", "split": "split_v0.yaml"}
+        "spec": "spec_v2.yaml", "rules": "rules_v2.yaml", "prompt": "prompt_v1.md", "split": "split_v0.yaml"}
     assert choose(viewer, prompt="prompt_v2.md").json()["policy"]["prompt"]["version"] == "prompt_v2"
 
 

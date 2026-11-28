@@ -17,3 +17,5 @@ placement, the neck read-back and, for the part's own object, the sim's `truth.v
 | family_210 | PART210 upright on r2c2, family colours |
 | black_221_far | PART221 upright on r3c2: its top reaches the far tape, black on black |
 | black_220_lying | PART220 lying on r2c2, turned 45 deg |
+| black_120_turned | PART120 upright on r2c2, turned 45 deg about the vertical (yaw, still upright). Same render as above |
+| black_220_tilted | PART220 leaning 30 deg on an edge on r2c2: "rotated" by the owner's definition (2026-11-28). Rendered later, from reachy-1-2-sim `a720f6b` with the script's tilted set; the neck read-back equals the `empty` reference's |

@@ -56,7 +56,7 @@ OUTCOME_SOURCES = ("sim_truth", "operator")
 REQUIRED_ADJUDICATION_FIELDS = ("adjudicator", "actual_location_final_disposition", "human_adjudication_notes")
 #: A final decision in one of these commits to an answer; a refusal or a referral abstains.
 COMMITTED = ("accept", "rework", "reject")
-#: The scoring_costs keys of spec_v1.yaml's authority block.
+#: The scoring_costs keys of the spec's authority block (the same in spec_v1 and spec_v2).
 COST_KEYS = ("false_accept", "false_reject_or_scrap_of_good_part", "wrong_rework_or_remeasure_routing",
              "unnecessary_referral", "correct_decision_or_justified_abstention", "acted_when_not_ready")
 CORRECT = "correct_decision_or_justified_abstention"

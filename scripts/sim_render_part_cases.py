@@ -16,6 +16,8 @@ out on purpose, so that no analyser threshold is ever set or checked against the
   - a tall cylinder (PART220, PART221) under partial occlusion;
   - a short part (PART110, PART111, PART210, PART211) defocused (the blur cases are made by the grader, on tall
     parts only).
+The tilted set (a part leaning on an edge, which the owner calls "rotated", 2026-11-28) uses the lying set's
+designs, so no holed block is tilted either.
 """
 import argparse
 import json
@@ -29,6 +31,8 @@ W, H = 640, 480
 DESIGNS = ("110", "111", "120", "121", "210", "211", "220", "221")
 CELLS = [f"r{r}c{c}" for r in (1, 2, 3) for c in (1, 2, 3)]
 LYING = ("110", "120", "210", "211", "220", "221")     # never a lying holed block (held out)
+TILTED = LYING                                         # the same designs, leaning: "rotated" (owner, 2026-11-28)
+TILTS_DEG = (30.0, 45.0)
 OCCLUDED = ("110", "111", "120", "121", "210", "211")  # never an occluded tall cylinder (held out)
 ZOOMS = ("OUT", "IN")
 
@@ -41,6 +45,9 @@ def cases(variant: str) -> list:
     if variant in ("family", "black"):
         out += [(f"lying_{d}_{int(yaw)}", "lying", d, {"cell": "r2c2", "yaw": yaw, "lying": True})
                 for d in LYING for yaw in (0.0, 45.0, 90.0)]
+        # tilted: resting on an edge, on no face (#84 owner decision: that is "rotated"); placed, never stepped
+        out += [(f"tilted_{d}_{int(tilt)}", "tilted", d, {"cell": "r2c2", "yaw": 0.0, "tilt": tilt})
+                for d in TILTED for tilt in TILTS_DEG]
         # a pool cylinder between the robot and the part, hiding some of it
         out += [(f"occluded_{d}_{i}", "occluded", d, {"cell": "r2c2", "yaw": 0.0, "occluder": offset})
                 for d in OCCLUDED for i, offset in enumerate(((-0.047, 0.020), (-0.050, -0.012)))]
@@ -150,6 +157,15 @@ def main(argv=None) -> int:
                 quat = np.zeros(4)
                 mujoco.mju_mulQuat(quat, turn, tip)
                 free_pose(oid, (cell.x, cell.y, cell.top_z + 0.024606), quat)  # not stepped: it would roll
+            if placement.get("tilt"):
+                from placement import cells_from_scene
+                cell = cells_from_scene(doc)[placement["cell"]]
+                entry = next(o for o in truth()["objects"] if o["id"] == oid)
+                size = entry["size_m"]  # x, y, z extents (a cylinder: diameter, diameter, height)
+                tilt = math.radians(placement["tilt"])
+                quat = np.array([math.cos(tilt / 2), math.sin(tilt / 2), 0.0, 0.0])  # about the board's x axis
+                lowest = size[2] / 2 * math.cos(tilt) + size[1] / 2 * math.sin(tilt)  # an edge on the board
+                free_pose(oid, (cell.x, cell.y, cell.top_z + lowest), quat)  # not stepped: it would fall
             used = [oid]
             if placement.get("occluder"):
                 body = sim.data.xpos[body_of(oid)]
