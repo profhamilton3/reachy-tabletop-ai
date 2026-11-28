@@ -47,10 +47,25 @@ height and width stay the same.
 
 ### Orientation
 
-`upright`: a square or round footprint with its axis vertical, at any turn about it. `lying`: a side face is down.
-`unknown`: no solid explains the outline. **`rotated` is never reported:** no tilted solid is fitted. The contract
-does not define the word, so this definition needs the owner's confirmation. A block with three equal sizes could
-not be told lying from upright; none of the PART designs is a cube.
+The owner's definition (2026-11-28), also in the contract's `Observation` docstring:
+
+| value | the part |
+|---|---|
+| `upright` | rests on its end face, **at any turn about the vertical**. That turn is yaw, not an orientation. |
+| `lying` | rests on a side face. |
+| `rotated` | is **tilted**: it rests on no face (leaning on an edge, or propped). |
+| `unknown` | was not told. |
+
+The analyser reports `rotated` **only when it can tell a tilt, and today it cannot**: it fits no tilted solid. A
+tilted part explains none of the fitted solids, so it is `unknown` (with `occluded` and `feature_not_visible`), and
+`rotated` is never reached by elimination. What it can tell: `upright` is a square or round footprint with its axis
+vertical, at any turn about it; `lying` is a non-square footprint or a horizontal cylinder. A block with three equal
+sizes could not be told lying from upright; none of the PART designs is a cube.
+
+Checked on the sim: 24 tilted cases (six designs leaning 30° and 45° on an edge, black and family scenes, rendered
+with `sim_render_part_cases.py`'s tilted set at reachy-1-2-sim `a720f6b`): `unknown` 24, never `upright`, `lying` or
+`rotated`. The best solid's cost was 0.43 or more against the limit 0.16. Turned parts (yaw 20° and 45°) are `upright`
+in all 32 turned cases (four blocks, two turns, four scenes).
 
 The operator's orientation label is **not** copied into a perceived observation (the decision panel's rule: typed
 values are not perceived). It goes into `ground_truth.json` for grading.
@@ -135,15 +150,36 @@ grey, green).
 
 ### What configuration E does with these measurements
 
-Run on each upright observation as a first look at a healthy cell with the expected design given, **E decided 1 of
-72 in each scene** (the family, black and both random ones). Each of those decisions matched the spec. Every other
-case was `remeasure/reobserve`, almost all by R7.
+Each upright look (all eight designs on all nine squares, 72 per scene) is run through E as a first look at a healthy
+cell, with the expected design given and no twin block (`grade_part_perception.py` reports both spec versions on the
+same looks). **Development numbers: the cases below are the ones the analyser was tuned on; no held-out case.**
 
-This follows from the numbers, not from a fault in either part. R7 passes a size only when value ± bound lies wholly
-inside nominal ± tolerance. The height tolerance is ± 5 mm (provisional) and the height bound is about ± 4.3 mm, so
-only a value within about 0.7 mm of nominal passes, and heights read 2 mm short. **An owner decision is needed**
-before E can accept anything from this analyser: a looser provisional height tolerance, a better measurement, or a
-height bias calibrated on the robot against measured parts. Nothing was changed in the policy files.
+| scene | E decided, spec_v1 (height ± 5 mm) | E decided, spec_v2 (height ± 8 mm, default) |
+|---|---|---|
+| black | 1 / 72 | **28 / 72** (28 of the 36 the spec decides) |
+| family | 1 / 72 | **14 / 72** (14 / 36) |
+| random, seed 2026 | 1 / 72 | **13 / 72** (13 / 36) |
+| random, seed 7 | 1 / 72 | **14 / 72** (14 / 36) |
+
+"Decided" is accept, reject or rework. The four block designs' spec disposition is itself `remeasure`, so at most 36
+of 72 can be decided; E reached that `remeasure` by R4 in 28, 18, 19 and 18 of the other 36. Every decision matched
+the spec (no wrong accept, reject or rework). On the turned blocks (8 per scene) E decided none: their spec answer is
+`remeasure`. spec_v1 reproduces the earlier 1 / 72 exactly.
+
+What still sends a look to `remeasure/reobserve` by R7 under spec_v2 (one look can count more than once):
+
+| scene | height straddles | width straddles | hole diameter straddles |
+|---|---|---|---|
+| black | 5 | 7 | 8 |
+| family | 7 | 16 | 35 |
+| random, seed 2026 | 7 | 16 | 35 |
+| random, seed 7 | 7 | 18 | 35 |
+
+- The **hole diameter** is now the main cause in the coloured scenes: it reads about 1.2 mm wide, and its bound
+  against the ± 4 mm tolerance leaves little room. **Width** (± 3 mm against a bound of about ± 2.3) is next.
+- Two looks (PART220 on r3c3, family and seed 7) were refused `spec_unknown` by R5: a tall cylinder with the hole
+  `unknown` and no sufficiency flag matches two dispositions (accept, rework). E has no re-look rule for an unknown
+  hole without a flag.
 
 ## Limits that hold today
 

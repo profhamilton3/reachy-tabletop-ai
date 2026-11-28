@@ -102,10 +102,46 @@ def test_provisional_values_and_the_tbd_authority_stay_marked():
 
 def test_the_nominal_size_tolerances_are_the_owners_and_each_is_marked_provisional():
     spec = POLICY.spec
-    assert (spec.width_tolerance_mm, spec.height_tolerance_mm, spec.hole_diameter_tolerance_mm) == (3.0, 5.0, 4.0)
-    tolerances = yaml.safe_load((p.POLICY_DIR / p.SPEC_FILE).read_text())["tolerances"]
-    assert set(tolerances) == set(p.TOLERANCES)
-    assert all(entry["provisional"] is True for entry in tolerances.values())
+    assert (spec.width_tolerance_mm, spec.height_tolerance_mm, spec.hole_diameter_tolerance_mm) == (3.0, 8.0, 4.0)
+    for name in (p.SPEC_FILE, p.SPEC_V1_FILE):
+        tolerances = yaml.safe_load((p.POLICY_DIR / name).read_text())["tolerances"]
+        assert set(tolerances) == set(p.TOLERANCES)
+        assert all(entry["provisional"] is True for entry in tolerances.values())
+
+
+#: spec_v1.yaml as merged in #89/#91. It is kept for traceability and must not change.
+SPEC_V1_SHA256 = "9797aa81c40c687e548bf14f7df7d29494a55eba3b8ee51d13026a25945fe9ac"
+SPEC_V1 = p.load_policy(spec_file=p.SPEC_V1_FILE)
+
+
+def test_spec_v2_is_the_default_and_differs_from_v1_only_in_the_height_tolerance():
+    """Owner decision on #84 (2026-11-28): widen the provisional height tolerance to +-8 mm in a new spec version."""
+    assert (p.SPEC_FILE, POLICY.spec.version, SPEC_V1.spec.version) == ("spec_v2.yaml", "spec_v2", "spec_v1")
+    assert SPEC_V1.spec.sha256 == SPEC_V1_SHA256
+    assert SPEC_V1.spec.height_tolerance_mm == 5.0 and POLICY.spec.height_tolerance_mm == 8.0
+    v1, v2 = (yaml.safe_load((p.POLICY_DIR / name).read_text()) for name in (p.SPEC_V1_FILE, p.SPEC_FILE))
+    assert v2["tolerances"]["height_tolerance_mm"] == {"value": 8.0, "provisional": True}
+    v1["tolerances"]["height_tolerance_mm"]["value"] = 8.0
+    assert {**v1, "version": "spec_v2"} == v2
+
+
+@pytest.mark.parametrize("value, under_v1, under_v2", [
+    (63.5, "R7", "R4"),    # 62.0 to 65.0: straddles 64.85 under +-5, inside 61.85 to 77.85 under +-8
+    (67.9, "R7", "R4"),    # about 2 mm short with a +-4.3 bound: the #84 sim case
+    (45.0, "R7", "R7"),    # still spec_unknown: the design heights are 44 mm apart
+])
+def test_the_wider_height_tolerance_changes_only_what_it_should(value, under_v1, under_v2):
+    request = with_observation(spec_request(), height_mm=height(value, 4.3 if value == 67.9 else 1.5))
+    v1 = p.decide(request, SPEC_V1, "E", CODE_SHA)
+    v2 = decide(request)
+    assert (v1.reasons[0].rule_id, v2.reasons[0].rule_id) == (under_v1, under_v2)
+    if value == 45.0:
+        assert v1.refusal == v2.refusal == "spec_unknown"
+    else:
+        assert v2.disposition == "accept" and v1.remeasure_route == "reobserve"
+    for configuration in ("A", "B"):  # the baselines read no height tolerance
+        assert p.decide(request, SPEC_V1, configuration, CODE_SHA).disposition == \
+            p.decide(request, POLICY, configuration, CODE_SHA).disposition
 
 
 #: rules_v1.yaml as merged in #89. It is kept for traceability and must not change.
@@ -164,14 +200,14 @@ def edited(tmp_path, name, old, new):
 
 
 @pytest.mark.parametrize("name, old, new, phrase", [
-    (p.SPEC_FILE, "version: spec_v1", "version: spec_v1\nsurprise: 1", "unknown key"),
-    (p.SPEC_FILE, "version: spec_v1", "version: spec_v1\nversion: spec_v2", "duplicate key"),
+    (p.SPEC_FILE, "version: spec_v2", "version: spec_v2\nsurprise: 1", "unknown key"),
+    (p.SPEC_FILE, "version: spec_v2", "version: spec_v2\nversion: spec_v3", "duplicate key"),
     (p.SPEC_FILE, "design: PART111", "design: PART110", "listed twice"),
     (p.SPEC_FILE, "disposition: accept", "disposition: ship", "unknown disposition"),
     (p.SPEC_FILE, "value: 47.6", "value: -1", "positive number"),
     (p.SPEC_FILE, "value: 47.6", "value: 80.0", "is not tall at the class boundary"),
     (p.SPEC_FILE, "colour_requirement: null", "colour_requirement: green", "no colour requirement"),
-    (p.SPEC_FILE, "version: spec_v1", "version: [", "spec_v1.yaml"),
+    (p.SPEC_FILE, "version: spec_v2", "version: [", "spec_v2.yaml"),
     (p.RULES_FILE, "kind: classify", "kind: guess", "unknown rule kind"),
     (p.RULES_FILE, "A: [R4, R5]", "A: [R4]", "must end with the unmatched rule"),
     (p.RULES_FILE, "A: [R4, R5]", "A: [R99, R5]", "not listed"),
@@ -488,10 +524,11 @@ def sized(design, name, value, bound):
 @pytest.mark.parametrize("design, name, value, inside", [
     ("PART221", "width_mm", 52.2, True), ("PART221", "width_mm", 52.3, False),
     ("PART221", "width_mm", 46.2, True), ("PART221", "width_mm", 46.1, False),
-    ("PART221", "height_mm", 74.85, True), ("PART221", "height_mm", 74.95, False),
-    ("PART221", "height_mm", 64.85, True), ("PART221", "height_mm", 64.75, False),
-    ("PART210", "height_mm", 30.4, True), ("PART210", "height_mm", 30.5, False),
-    ("PART210", "height_mm", 20.4, True), ("PART210", "height_mm", 20.3, False),
+    # spec_v2: height nominal +- 8 mm, so 61.85 to 77.85 and 17.4 to 33.4
+    ("PART221", "height_mm", 77.85, True), ("PART221", "height_mm", 77.95, False),
+    ("PART221", "height_mm", 61.85, True), ("PART221", "height_mm", 61.75, False),
+    ("PART210", "height_mm", 33.4, True), ("PART210", "height_mm", 33.5, False),
+    ("PART210", "height_mm", 17.4, True), ("PART210", "height_mm", 17.3, False),
     ("PART221", "hole", 29.4, True), ("PART221", "hole", 29.5, False),
     ("PART221", "hole", 21.4, True), ("PART221", "hole", 21.3, False),
 ])
@@ -524,7 +561,7 @@ def test_the_size_rule_judges_the_whole_interval(value, bound, expected):
 
 
 @pytest.mark.parametrize("design, name, value, bound", [
-    ("PART221", "height_mm", 74.5, 1.0), ("PART221", "height_mm", 65.0, 1.0), ("PART210", "height_mm", 30.0, 1.0),
+    ("PART221", "height_mm", 77.5, 1.0), ("PART221", "height_mm", 62.0, 1.0), ("PART210", "height_mm", 33.0, 1.0),
     ("PART221", "hole", 29.0, 1.0), ("PART221", "hole", 21.0, 1.0)])
 def test_a_straddling_height_or_hole_diameter_is_remeasured(design, name, value, bound):
     assert three_looks(sized(design, name, value, bound)) == remeasured_by("R7")
@@ -581,7 +618,7 @@ def test_with_no_expected_design_nothing_is_compared():
 def test_an_expected_design_the_spec_does_not_list_is_spec_unknown():
     decision = decide(expecting(spec_request(), "PART999"))
     assert (decision.refusal, decision.reasons[0].rule_id) == ("spec_unknown", "R8")
-    assert "PART999 is not in spec_v1" in decision.reasons[0].text
+    assert "PART999 is not in spec_v2" in decision.reasons[0].text
 
 
 # ---------------------------------------------------------------- gate 9: twin feasibility (E)

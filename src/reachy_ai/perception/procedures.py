@@ -167,7 +167,8 @@ class Step:
     gripper: str | None = None       # "read" (Stage 0, read-only), "move" (needs confirm) or "release"
     gripper_target_deg: float | None = None  # the r_gripper goal of a "move" step
     teach: str | None = None         # "REST", "REST_OUT" or "custom": a read-only Teach arm pose step (#66 A2)
-    focus: str | None = None         # Focus check (#77): "read", "measure", "homing", "sweep", "autofocus", "finish"
+    focus: str | None = None         # Focus check (#77): "read", "measure", "homing", "sweep", "autofocus", "finish";
+    #                                  Part presentation v2: "lock" (the session's focus at this zoom, see FocusLock)
 
     def describe(self) -> dict:
         return {"id": self.id, "label": self.label, "zoom": self.zoom, "distance_m": self.distance_m,
@@ -352,6 +353,8 @@ PART_FORMAT_VERSION = 1
 PART_EMPTY = "empty"
 PART_DESIGNS = tuple(f"PART{s}{h}{f}" for s in "12" for h in "12" for f in "01")
 PART_DESIGN_CHOICES = (PART_EMPTY, *PART_DESIGNS, "other")
+#: The operator's label (owner definition, 2026-11-28): upright = on its end face, at any turn about the vertical
+#: (that turn is yaw); lying = on a side face; rotated = tilted, on no face.
 PART_ORIENTATIONS = ("upright", "lying", "rotated")
 PART_LABELS = ("clear", "blurred", "occluded")
 PART_SPOTS = tuple(f"r{r}c{c}" for r in (1, 2, 3) for c in (1, 2, 3))
@@ -391,19 +394,23 @@ def part_ground_truth(design_id: str, orientation: str | None, top_face_visible:
 
 def part_presentation_procedure(captures_per_step=2) -> Procedure:
     """The structure of the Zoom FOV check (v5) with a part on the board: the starting zoom read first and restored
-    exactly at the end, a refocus on the board at each level before its captures."""
+    exactly at the end. v2 (owner decision on #84, 2026-11-28): the lens is focused once per zoom per session and then
+    locked (FocusLock); each part only checks the board's sharpness and refocuses below REFOCUS_SHARE."""
     steps = tuple(Step(
-        id=f"zoom_{level.lower()}", label=f"Zoom {level}", zoom=level, focus="sweep",
+        id=f"zoom_{level.lower()}", label=f"Zoom {level}", zoom=level, focus="lock",
         instruction=f"Zoom {level}: tick the confirm box and press 'Set zoom {level}' (the lens moves; dry-run "
                     f"unless the viewer was started with --allow-zoom-commands), wait for the read-back. Then "
-                    f"refocus on the board: tick its confirm box and press 'Refocus on the board' (a focus sweep, "
-                    f"about two minutes; a changed zoom leaves the lens out of focus). Then press Capture "
-                    f"{captures_per_step} times, touching nothing between them.") for level in PART_ZOOMS)
+                    f"tick its confirm box and press 'Lock focus': the session's focus at {level} is set back and "
+                    f"the board's sharpness measured (seconds). Only the first time at {level} in this session, or "
+                    f"if the board is under {REFOCUS_SHARE:.0%} as sharp as when it was focused, it sweeps the "
+                    f"focus instead (about two minutes). Then press Capture {captures_per_step} times, touching "
+                    f"nothing between them.") for level in PART_ZOOMS)
     return Procedure(
-        id="part_presentation", name="Part presentation", version="1", kind="part",
+        id="part_presentation", name="Part presentation", version="2", kind="part",
         summary="One part at the marked spot, seen from the board view at zoom OUT and IN. Run it once with the board "
                 "EMPTY first: that run is the reference every part is compared with. The starting zoom and the raw "
-                "zoom and focus are read first and put back exactly at the end.",
+                "zoom and focus are read first and put back exactly at the end. The focus is swept once per zoom per "
+                "session (or taken from a Focus check at that zoom) and then locked.",
         setup=("Arm at rest on the table, the taped board clear and well lit; the head is moved only by the head "
                "steps below. No arm or gripper motion.",
                f"Place ONE part on the marked spot (square {PART_DEFAULT_SPOT}, the board's centre), flat on the "
@@ -412,9 +419,65 @@ def part_presentation_procedure(captures_per_step=2) -> Procedure:
                "Before the first capture, record what you placed: design id, orientation, whether the top face is "
                "visible, and the observation label (clear, blurred or occluded). It is saved as ground_truth.json "
                "for grading; the analysers never read it.",
-               "About 3 minutes per part without the two refocus sweeps; each sweep adds about two minutes on the "
-               "robot."),
+               "About 3 minutes per part. The first run at each zoom in a session sweeps the focus (about two "
+               "minutes per zoom on the robot), unless a Focus check at that zoom already did; later parts only set "
+               "the locked focus and measure the board, and sweep again only when the board has gone soft."),
         steps=(zoom_start_step(), *steps, end_step(), zoom_restore_step()), captures_per_step=captures_per_step)
+
+
+#: PROVISIONAL (owner decision on #84, 2026-11-28: "refocus only below a threshold"). A part's board sharpness (the
+#: Laplacian variance over the board region, as the Focus check measures it) under this share of the sharpness
+#: recorded when that zoom was focused means the lens has gone soft: that eye is swept again. Not yet measured on the
+#: robot; the sweep itself accepts 80 % (focus.VERIFY_SHARE) as "still at the peak".
+REFOCUS_SHARE = 0.8
+FOCUS_METRIC = "laplacian_var"
+
+
+@dataclass
+class FocusLock:
+    """The session's focused lens, per zoom level: the viewer keeps one for its lifetime (#84 owner decision,
+    2026-11-28: focus once per zoom per session, then lock the lens).
+
+    An entry per level and eye: the raw focus a sweep chose (or kept, when the curve was flat: the simulator), the raw
+    zoom it was at, and the board's sharpness then (the reference for REFOCUS_SHARE). Any live sweep whose result is
+    usable fills it: the Focus check's, the Zoom FOV check's, or a Part presentation's own first sweep. A homing
+    clears it (the raw positions are counted from new end stops). Nothing here sends a command."""
+    levels: dict[str, dict[str, dict]] = field(default_factory=dict)
+
+    def get(self, level: str | None, eye: str, zoom: int | None) -> dict | None:
+        """The entry for `eye` at `level`, or None if there is none or it was taken at another raw zoom."""
+        entry = (self.levels.get(level) or {}).get(eye) if level else None
+        if entry is None:
+            return None
+        if isinstance(zoom, int) and isinstance(entry.get("zoom"), int) and zoom != entry["zoom"]:
+            return None
+        return entry
+
+    def note_sweep(self, level: str | None, sweep: dict, source: str) -> dict | None:
+        """Keep a live sweep's result for `level`. Returns the entry, or None if the result cannot be locked."""
+        if level not in ZOOM_ORDER or sweep.get("outcome") not in ("applied", "no_focus_effect"):
+            return None
+        if not isinstance(sweep.get("chosen"), int):
+            return None
+        if sweep["outcome"] == "applied":
+            sharpness = (sweep.get("verified") or {}).get(FOCUS_METRIC)
+        else:  # flat: every point is as sharp as any other
+            values = sorted(r[FOCUS_METRIC] for r in sweep.get("curve") or [])
+            sharpness = values[len(values) // 2] if values else None
+        if not isinstance(sharpness, (int, float)) or sharpness <= 0:
+            return None
+        entry = {"focus": sweep["chosen"], "zoom": sweep.get("zoom"), "sharpness": float(sharpness),
+                 "metric": FOCUS_METRIC, "outcome": sweep["outcome"], "source": source,
+                 "noted_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        self.levels.setdefault(level, {})[sweep["eye"]] = entry
+        return entry
+
+    def clear(self) -> None:
+        self.levels.clear()
+
+    def describe(self) -> dict:
+        return {"levels": {level: dict(eyes) for level, eyes in self.levels.items()}, "refocus_share": REFOCUS_SHARE,
+                "metric": FOCUS_METRIC, "provisional": True}
 
 
 #: Head-sweep poses, in order: neutral, the board view, then the sweep around it.
@@ -649,6 +712,7 @@ class CaptureRun:
     gripper_aborted: str | None = None  # the outcome that ended the run's moves (an abort, not an end stop)
     teach_results: dict[str, list[dict]] = field(default_factory=dict)  # every Teach arm pose attempt per step
     focus_results: dict[str, list[dict]] = field(default_factory=dict)  # every lens (Focus check) attempt per step
+    focus_lock: FocusLock | None = None  # the viewer's session lock (Part presentation v2); None: a run of its own
     _lens_start: dict | None = None  # eye -> {zoom_level, zoom, focus}: first complete lens read, before any command
     precapture: dict | None = None  # the pre-capture health report the run started with (HealthReport.to_dict())
     created_utc: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -735,6 +799,9 @@ class CaptureRun:
         if step.focus == "measure" and not any(not r.get("error") for r in self.focus_results.get(step_id, [])):
             return ("The sharpness has not been measured for this step yet: press 'Measure sharpness' (wait for it "
                     "to finish) before capturing.")
+        if step.focus == "lock" and not any(r.get("action") == "lock" for r in self.focus_results.get(step_id, [])):
+            return (f"The focus has not been locked at zoom {step.zoom} yet: tick the confirm box and press "
+                    "'Lock focus' (wait for it to finish) before capturing.")
         if step.focus == "sweep" and step.zoom and not any(
                 r.get("action") == "sweep" for r in self.focus_results.get(step_id, [])):
             # attempted, not succeeded: a failed or flat sweep is a finding in the bundle, not a reason to stop (the
@@ -884,6 +951,7 @@ class CaptureRun:
                 results.append({"action": "refused", "op": step.focus, "outcome": "refused", "error": "not confirmed"})
                 raise FocusNotConfirmed("A lens command needs the operator's explicit confirm.")
             records = {"homing": self._focus_homing, "sweep": self._focus_sweep, "autofocus": self._focus_autofocus,
+                       "lock": lambda lens_: self._focus_lock(lens_, step),
                        "finish": lambda lens_: self._focus_finish(lens_, choice)}[step.focus](lens)
         results.extend(records)
         return records
@@ -909,6 +977,8 @@ class CaptureRun:
                                "homing then could not put the starting level back. Set them by hand.")
         level = levels.pop()
         self.commands_attempted = True
+        if self.focus_lock is not None and not lens.dry_run:
+            self.focus_lock.clear()  # positions are counted from new end stops: every locked focus is void
         records = [{"action": "homing", "eye": eye, **{k: v for k, v in lens.homing(eye).items()
                                                        if k in ("sent", "ok", "dry_run", "error", "before", "after")}}
                    for eye in EYES]
@@ -925,18 +995,72 @@ class CaptureRun:
         self.commands_attempted = True
         lens.reset_regions()
         before = lens.read()
-        records = []
-        for eye in EYES:
-            result = focus_mod.run_sweep(
-                eye, before[eye].get("focus"), before[eye].get("zoom"),
-                set_focus=lambda value, e=eye: lens.set_focus(e, value), measure=lambda e=eye: lens.measure(e),
-                dry_run=bool(lens.dry_run))
-            result["lens_before"] = before[eye]
-            records.append({"action": "sweep", **result})
+        records = [self._sweep_eye(lens, eye, before[eye]) for eye in EYES]
         if not lens.dry_run:
             after = lens.read()
             for record in records:
                 record["lens_after"] = after[record["eye"]]
+        return records
+
+    def _sweep_eye(self, lens, eye: str, before: dict) -> dict:
+        """One eye's sweep from the lens state `before`; a usable live result is kept in the session's lock."""
+        result = focus_mod.run_sweep(
+            eye, before.get("focus"), before.get("zoom"),
+            set_focus=lambda value: lens.set_focus(eye, value), measure=lambda: lens.measure(eye),
+            dry_run=bool(lens.dry_run))
+        record = {"action": "sweep", **result, "lens_before": before}
+        if self.focus_lock is not None and not lens.dry_run:
+            record["locked"] = self.focus_lock.note_sweep(before.get("zoom_level"), record, self.procedure.id)
+        return record
+
+    def _focus_lock(self, lens, step: Step) -> list[dict]:
+        """Part presentation v2, per eye: the session's focus at this zoom set back (only if it differs), the board's
+        sharpness measured, and a sweep only when there is no lock at this zoom yet or the board is under
+        REFOCUS_SHARE of the sharpness it had when focused. Records the lens state before and after."""
+        self.commands_attempted = True
+        lens.reset_regions()
+        before = lens.read()
+        records = []
+        for eye in EYES:
+            lens_before = before[eye]
+            record: dict[str, Any] = {"action": "lock", "eye": eye, "level": step.zoom, "lens_before": lens_before,
+                                      "dry_run": bool(lens.dry_run), "refocus_share": REFOCUS_SHARE,
+                                      "metric": FOCUS_METRIC, "provisional": True}
+            entry = None
+            if lens_before.get("zoom_level") != step.zoom:
+                record["note"] = (f"the lens reads zoom {lens_before.get('zoom_level')}, not {step.zoom}: no locked "
+                                  "focus applies")
+            elif self.focus_lock is not None:
+                entry = self.focus_lock.get(step.zoom, eye, lens_before.get("zoom"))
+            record["lock"] = None if entry is None else dict(entry)
+            if entry is None:
+                sweep = self._sweep_eye(lens, eye, lens_before)
+                record.update(outcome="dry_run" if lens.dry_run else "first_focus", sweep=sweep)
+                record.setdefault("note", f"no focus is locked at zoom {step.zoom} in this session yet: swept")
+            else:
+                if lens_before.get("focus") != entry["focus"]:
+                    command = lens.set_focus(eye, entry["focus"])
+                    record["set_focus"] = {k: command.get(k) for k in ("target", "sent", "ok", "dry_run", "error",
+                                                                       "after")}
+                sharpness = lens.measure(eye)
+                record["sharpness"] = sharpness
+                share = sharpness[FOCUS_METRIC] / entry["sharpness"]
+                record["share"] = round(share, 4)
+                if lens.dry_run:
+                    record["outcome"] = "dry_run"
+                elif record.get("set_focus") and not record["set_focus"].get("ok"):
+                    record.update(outcome="command_failed",
+                                  note=f"the locked focus {entry['focus']} could not be set back: set the lens by "
+                                       "hand or run a Focus check")
+                elif share >= REFOCUS_SHARE:
+                    record["outcome"] = "locked"
+                else:
+                    record["sweep"] = self._sweep_eye(lens, eye, lens.read()[eye])
+                    record.update(outcome="refocused",
+                                  note=f"the board is {share:.0%} as sharp as when focused (refocus under "
+                                       f"{REFOCUS_SHARE:.0%}): swept again")
+            record["lens_after"] = lens_before if lens.dry_run else lens.read()[eye]
+            records.append(record)
         return records
 
     def _focus_autofocus(self, lens) -> list[dict]:
@@ -1489,7 +1613,12 @@ class CaptureRun:
             # a file of its own, so that the analysers can be shown never to open it
             files["ground_truth.json"] = json_bytes(self.ground_truth)
             summary.update(format_version=PART_FORMAT_VERSION, start_zoom=self.start_zoom(),
-                           start_lens=self.lens_start())
+                           start_lens=self.lens_start(),
+                           # the lens per zoom step: what the lock did, the lens state before and after, per eye
+                           focus_lock={s.id: [{k: r.get(k) for k in ("eye", "level", "outcome", "share", "lens_before",
+                                                                      "lens_after", "lock")}
+                                              for r in self.focus_results.get(s.id, []) if r.get("action") == "lock"]
+                                       for s in self.procedure.steps if s.focus == "lock"})
         if self.procedure.kind == "zoom":
             summary["start_zoom"] = self.start_zoom()  # None: not read, unreadable or the eyes differed
             summary["start_lens"] = self.lens_start()  # eye -> {zoom_level, zoom, focus}; None if not both read
@@ -1563,6 +1692,8 @@ GRIPPER_UNITS = {"angle": "degrees (r_gripper, joint.goal_position / present_pos
 
 def slim_focus(record: dict) -> dict:
     """A lens record for the page: the sweep's curve (up to ~60 points an eye) stays in the bundle."""
+    if record.get("action") == "lock" and record.get("sweep"):
+        return {**record, "sweep": slim_focus(record["sweep"])}
     if record.get("action") != "sweep":
         return record
     return {**{k: v for k, v in record.items() if k != "curve"}, "points": len(record.get("curve") or [])}

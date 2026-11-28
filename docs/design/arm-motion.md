@@ -462,9 +462,10 @@ when any of these holds:
 3. Call `look_at_point(tip)`: the SDK head IK (`head._look_at`), then `head_gate_check`, then the streamed neck. On the
    robot this is the existing gated path.
 
-**In the sim, the SDK's head IK is a stub** (`FakeHeadKinematicsService` turns a quaternion into roll, pitch and yaw,
-which is why the viewer reports `neck_sign_check: skipped (sim)`). So the sim uses the record's `head` neck angles
-instead:
+**In the sim, the SDK's head IK is a stub** (`FakeHeadKinematicsService` turns a quaternion into roll, pitch and yaw;
+still uncorrected, sim #222). The Robot inventory's `neck_sign_check` is not skipped there: it **PASSED on the live
+sim on 2026-11-28** (T1), although the stub is uncorrected. A passed sign check says the signs agree, not that the
+stub's angles are right, so the sim uses the record's `head` neck angles instead:
 - they are computed in `tools/route_clearance` with the **model's own cameras**, the method Part A used for
   `gripper_view`;
 - they come with whether the tip is in both frames;
