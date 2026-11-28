@@ -1,0 +1,42 @@
+{
+ "design": "PART220",
+ "observation": {
+  "bundle": {
+   "path": "part-presentation.zip",
+   "sha256": "9221427998699df96202df2931a6ea120371ba88831b1d9a835b1fa2227ecc5a"
+  },
+  "colour": {
+   "confidence": 1.0,
+   "lab_median": [
+    37.26,
+    -32.63,
+    34.04
+   ],
+   "name": "green",
+   "reliable": true
+  },
+  "height_mm": {
+   "bound": 4.48,
+   "value": 68.49
+  },
+  "hole": {
+   "diameter_mm": null,
+   "state": "unknown"
+  },
+  "kind": "cylinder",
+  "orientation": "upright",
+  "sufficiency": {
+   "blurred": false,
+   "depth_insufficient": false,
+   "feature_not_visible": false,
+   "lens_unverified": false,
+   "occluded": false,
+   "stale": false
+  },
+  "width_mm": {
+   "bound": 2.33,
+   "value": 49.17
+  }
+ },
+ "source": "#84 sim development case family/up_220_r3c3 (T2 report, 2026-11-28): configuration E under rules_v2 refused it spec_unknown by R5"
+}

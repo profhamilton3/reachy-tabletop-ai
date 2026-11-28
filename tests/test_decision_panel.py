@@ -163,12 +163,13 @@ def test_by_default_the_ai_reasoner_is_off_and_the_state_writes_nothing(make_vie
     assert state["learning"] is False and state["awaiting_rating"] == []
     assert state["required_adjudication_fields"] == list(s.REQUIRED_ADJUDICATION_FIELDS)
     assert state["appendix_a_fields"] == list(c.APPENDIX_A_FIELDS)
-    for kind, name in (("spec", "spec_v2.yaml"), ("rules", "rules_v2.yaml"), ("prompt", "prompt_v1.md"),
+    for kind, name in (("spec", "spec_v2.yaml"), ("rules", "rules_v3.yaml"), ("prompt", "prompt_v1.md"),
                        ("split", "split_v0.yaml")):
         entry = state["policy"][kind]
         assert entry["file"] == name and entry["version"] == Path(name).stem
         assert entry["sha256"] == hashlib.sha256((POLICY_DIR / name).read_bytes()).hexdigest()
-    assert {f["file"] for f in state["policy"]["rules"]["available"]} == {"rules_v1.yaml", "rules_v2.yaml"}
+    assert {f["file"] for f in state["policy"]["rules"]["available"]} == {"rules_v1.yaml", "rules_v2.yaml",
+                                                                         "rules_v3.yaml"}
     assert not (tmp_path / "never").exists()
 
 
@@ -542,7 +543,7 @@ def test_only_committed_listed_and_loadable_versions_can_be_chosen(make_viewer, 
         assert choose(viewer, **files).status_code == 422
     state = viewer.get("/api/disposition/state").json()
     assert {k: v["file"] for k, v in state["policy"].items()} == {
-        "spec": "spec_v2.yaml", "rules": "rules_v2.yaml", "prompt": "prompt_v1.md", "split": "split_v0.yaml"}
+        "spec": "spec_v2.yaml", "rules": "rules_v3.yaml", "prompt": "prompt_v1.md", "split": "split_v0.yaml"}
     assert choose(viewer, prompt="prompt_v2.md").json()["policy"]["prompt"]["version"] == "prompt_v2"
 
 
@@ -556,10 +557,10 @@ def test_outside_a_git_checkout_the_commit_state_is_unknown(tmp_path, monkeypatc
 
 def test_a_policy_file_broken_by_an_edit_stops_decisions_with_a_message(make_viewer, policy_repo):
     viewer = make_viewer(policy_dir=policy_repo)
-    (policy_repo / "rules_v2.yaml").write_text("version: [")
+    (policy_repo / "rules_v3.yaml").write_text("version: [")
     response = decide(viewer)
     assert response.status_code == 422 and "Policy:" in response.json()["detail"]
-    assert "rules_v2" in viewer.get("/api/disposition/state").json()["policy_error"]
+    assert "rules_v3" in viewer.get("/api/disposition/state").json()["policy_error"]
 
 
 def test_reading_an_unknown_decision_or_bundle_gives_a_plain_error(viewer):

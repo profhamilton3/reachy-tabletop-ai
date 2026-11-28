@@ -1,6 +1,7 @@
 """#81: the policy files and configurations A, B and E (E under rules_v2). Offline; no robot, no sim, no model."""
 import dataclasses
 import hashlib
+import json
 import shutil
 from pathlib import Path
 
@@ -147,15 +148,32 @@ def test_the_wider_height_tolerance_changes_only_what_it_should(value, under_v1,
 #: rules_v1.yaml as merged in #89. It is kept for traceability and must not change.
 RULES_V1_SHA256 = "d30778c78eb40d8f581bae1d83468354f9f24877ba3363fa5613d05048871d0d"
 V1 = p.load_policy(rules_file=p.RULES_V1_FILE)
+#: rules_v2.yaml as merged in #91 (default until rules_v3, 2026-11-28). Kept for traceability; must not change.
+RULES_V2_SHA256 = "ca0f73ed7764ef6e7e9e09f8e82a7f489f915134954329c3140a423aeb31792e"
+V2 = p.load_policy(rules_file=p.RULES_V2_FILE)
 
 
-def test_v2_is_the_default_and_v1_is_unchanged():
-    assert (p.RULES_FILE, POLICY.rules.version, V1.rules.version) == ("rules_v2.yaml", "rules_v2", "rules_v1")
-    assert V1.rules.sha256 == RULES_V1_SHA256
+def test_v3_is_the_default_and_v1_and_v2_are_unchanged():
+    assert (p.RULES_FILE, POLICY.rules.version, V2.rules.version, V1.rules.version) == (
+        "rules_v3.yaml", "rules_v3", "rules_v2", "rules_v1")
+    assert V1.rules.sha256 == RULES_V1_SHA256 and V2.rules.sha256 == RULES_V2_SHA256
+
+
+def test_v3_is_v2_plus_r11_in_e():
+    assert {i: r for i, r in POLICY.rules.rules.items() if i != "R11"} == V2.rules.rules
+    assert POLICY.rules.rules["R11"].kind == "hole_unknown"
+    assert [i for i in POLICY.rules.configurations["E"] if i != "R11"] == list(V2.rules.configurations["E"])
+    assert {k: v for k, v in POLICY.rules.configurations.items() if k != "E"} == {
+        k: v for k, v in V2.rules.configurations.items() if k != "E"}
+    assert (POLICY.rules.gates, POLICY.rules.hides, POLICY.rules.max_reobservations) == (
+        V2.rules.gates, V2.rules.hides, V2.rules.max_reobservations)
+    text = (p.POLICY_DIR / p.RULES_FILE).read_text()
+    assert "Thresholds come from the spec version in use" in text and "come from spec_v1.yaml" not in text
 
 
 def test_e_gains_four_rules_and_a_gate_and_a_b_are_as_stated():
-    assert [r.id for r in POLICY.rules.sequence("E")] == ["R1", "R10", "R2", "R6", "R3", "R7", "R8", "R4", "R5"]
+    assert [r.id for r in POLICY.rules.sequence("E")] == ["R1", "R10", "R2", "R6", "R3", "R7", "R8", "R11", "R4",
+                                                         "R5"]
     assert [r.id for r in POLICY.rules.gates_for("E")] == ["R9"]
     assert [r.id for r in POLICY.rules.sequence("A")] == ["R4", "R5"]
     assert [r.id for r in POLICY.rules.sequence("B")] == ["R2", "R4", "R5"]
@@ -313,8 +331,8 @@ def test_the_bound_check_wins_over_the_table():
 
 
 def test_reordering_the_rules_file_changes_which_rule_wins(tmp_path):
-    reordered = p.load_policy(edited(tmp_path, p.RULES_FILE, "E: [R1, R10, R2, R6, R3, R7, R8, R4, R5]",
-                                     "E: [R1, R10, R3, R2, R6, R7, R8, R4, R5]"))
+    reordered = p.load_policy(edited(tmp_path, p.RULES_FILE, "E: [R1, R10, R2, R6, R3, R7, R8, R11, R4, R5]",
+                                     "E: [R1, R10, R3, R2, R6, R7, R8, R11, R4, R5]"))
     request = flagged(with_observation(spec_request(), height_mm=height(47.0, 5.0)), "blurred")
     decision = decide(request, policy=reordered)
     assert decision.reasons[0].rule_id == "R3"
@@ -379,7 +397,9 @@ def test_a_hole_is_present_only_with_a_measured_opening_of_15_mm_or_more(opening
 
 @pytest.mark.parametrize("opening, expected", [
     (hole("present", 25.4), "accept"), (hole("present", 15.0), "spec_unknown"), (hole("absent"), "rework"),
-    (hole("present", 14.9), "spec_unknown"), (hole("present"), "remeasure"), (hole("unknown"), "spec_unknown")])
+    (hole("present", 14.9), "spec_unknown"), (hole("present"), "remeasure"),
+    (hole("unknown"), "remeasure"),  # rules_v3 R11 (v2: spec_unknown by R5)
+])
 def test_in_e_a_measured_hole_must_also_be_near_nominal(opening, expected):
     """No expected design here, so only the observation decides."""
     assert outcome(with_observation(expecting(spec_request(), None), hole=opening))[0] == expected
@@ -752,3 +772,84 @@ def test_the_reasoner_imports_no_motion_sdk_or_network_module():
             assert [line for line in imports if "anthropic" in line] == ["            import anthropic"]
             imports.remove("            import anthropic")
         assert not [line for line in imports for name in banned if name in line], path.name
+
+
+# ---------------------------------------------------------------- rules_v3 R11: an unknown hole that decides (E)
+
+T2 = sorted((ROOT / "tests" / "fixtures" / "disposition" / "t2").glob("*.json"))
+
+
+def t2_request(path, looks=0):
+    case = json.loads(path.read_text())
+    observation = c.Observation.from_dict(case["observation"])
+    return dataclasses.replace(spec_request(case["design"]), observation=observation, reobservation_count=looks)
+
+
+@pytest.mark.parametrize("path", T2, ids=lambda path: path.stem)
+def test_the_two_t2_cases_are_reobserved_then_referred_not_spec_unknown(path):
+    """The #84 sim cases (PART220 on r3c3, family and seed 7): a tall cylinder, hole unknown, no flag raised."""
+    request = t2_request(path)
+    assert not any(request.observation.sufficiency.raised()) and request.observation.hole.state == "unknown"
+    before = p.decide(request, V2, "E", CODE_SHA)
+    assert (before.refusal, before.reasons[0].rule_id) == ("spec_unknown", "R5")
+    looks = [decide(t2_request(path, n)) for n in range(4)]
+    assert [(d.disposition, d.remeasure_route, d.reasons[0].rule_id) for d in looks] == [
+        ("remeasure", "reobserve", "R11"), ("remeasure", "reobserve", "R11"),
+        ("remeasure", "refer", "R11"), ("remeasure", "refer", "R11")]
+    assert "accept or rework by the hole" in looks[0].reasons[0].text
+    for configuration in ("A", "B"):  # the baselines are unchanged
+        new, old = decide(request, configuration), decide(request, configuration, policy=V2)
+        assert (new.disposition, new.refusal, new.reasons[0].rule_id) == (
+            old.disposition, old.refusal, old.reasons[0].rule_id)
+
+
+def test_t2_fixtures_are_the_two_cases():
+    assert [path.stem for path in T2] == ["family_up_220_r3c3", "random7_up_220_r3c3"]
+
+
+KINDS_SEEN = ("block", "cylinder", "unknown")
+HEIGHTS = (None, 25.0, 47.6, 70.0, 45.0)
+HOLES = (hole("present", 25.4), hole("present", 14.0), hole("present"), hole("absent"), hole("unknown"))
+ORIENTATIONS = ("upright", "lying", "unknown")
+FLAGS = ((), ("blurred",), ("feature_not_visible",))
+
+
+def r11_applies(request) -> bool:
+    observation = request.observation
+    if observation.kind == "unknown" or observation.height_mm is None:
+        return False
+    if p._effective_hole(POLICY.spec, observation.hole) != "unknown":
+        return False
+    return p._hole_is_deciding(POLICY.spec, observation)
+
+
+@pytest.mark.parametrize("kind", KINDS_SEEN)
+@pytest.mark.parametrize("design", ["PART221", "PART210", "PART121"])
+def test_v3_decides_exactly_as_v2_except_where_r11_fires(kind, design):
+    """Every combination of kind, height, hole, orientation and flag, with and without an expected design, at each
+    look: the decision under v3 equals v2's unless the hole is unknown on a family the hole decides; then it is
+    R11's remeasure where v2 said spec_unknown by R5."""
+    changed = 0
+    for height_mm in HEIGHTS:
+        for opening in HOLES:
+            for orientation in ORIENTATIONS:
+                for flags in FLAGS:
+                    for expected in (None, design):
+                        for looks in (0, 2):
+                            request = flagged(with_observation(
+                                expecting(spec_request(design), expected), kind=kind, orientation=orientation,
+                                height_mm=None if height_mm is None else height(height_mm), hole=opening), *flags)
+                            request = dataclasses.replace(request, reobservation_count=looks)
+                            old = p.decide(request, V2, "E", CODE_SHA)
+                            new = decide(request)
+                            if new.reasons[0].rule_id == "R11":
+                                changed += 1
+                                assert r11_applies(request)
+                                assert (old.refusal, old.reasons[0].rule_id) == ("spec_unknown", "R5")
+                                assert new.disposition == "remeasure"
+                                continue
+                            assert (new.disposition, new.refusal, new.remeasure_route, new.destination,
+                                    [r.rule_id for r in new.reasons]) == (
+                                old.disposition, old.refusal, old.remeasure_route, old.destination,
+                                [r.rule_id for r in old.reasons])
+    assert (changed > 0) == (kind == "cylinder")

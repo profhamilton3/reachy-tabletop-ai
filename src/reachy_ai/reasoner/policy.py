@@ -9,7 +9,11 @@ Two halves:
 A decision is a proposal. Its destination is a name; the safety gates and the operator decide whether anything
 may move. A and B skip Stage 0 (cell health) by design: they are ablation baselines.
 
-The default rules file is rules_v2 (owner decisions on #81, 2026-11-27). It changes E only: E also reads
+The default rules file is rules_v3 (owner decisions on the T2 report, 2026-11-28): rules_v2 plus R11 in E, a hole
+state of unknown on a family whose disposition depends on the hole is re-looked at instead of spec_unknown.
+`load_policy(rules_file=RULES_V2_FILE)` loads v2.
+
+rules_v2 (owner decisions on #81, 2026-11-27) changed E only: E also reads
 observation.orientation, observation.width_mm, case.expected_design_id and twin.path_feasibility. A and B read
 none of them. No configuration reads observation.colour or twin.part_pose. `load_policy(rules_file=RULES_V1_FILE)`
 loads the earlier rules.
@@ -33,8 +37,9 @@ import yaml
 from reachy_ai.reasoner import contract as c
 
 POLICY_DIR = Path(__file__).resolve().parents[3] / "config" / "disposition"
-SPEC_FILE, RULES_FILE, SPLIT_FILE = "spec_v2.yaml", "rules_v2.yaml", "split_v0.yaml"
+SPEC_FILE, RULES_FILE, SPLIT_FILE = "spec_v2.yaml", "rules_v3.yaml", "split_v0.yaml"
 RULES_V1_FILE = "rules_v1.yaml"  # superseded, kept for traceability
+RULES_V2_FILE = "rules_v2.yaml"  # superseded, kept for traceability
 SPEC_V1_FILE = "spec_v1.yaml"    # superseded (height tolerance +-5 mm), kept for traceability
 
 SHAPES = ("block", "cylinder")
@@ -43,7 +48,7 @@ DECIDING_FEATURES = ("shape", "height", "hole")
 #: A gate checks the decision the rules reached; the other kinds are rules, and the first that fires wins.
 GATE_KINDS = ("twin_feasibility",)
 RULE_KINDS = ("stage0_cell_ready", "missing_measurement", "sufficiency", "orientation", "height_bounds",
-              "nominal_size", "expected_design", "classify", "unmatched") + GATE_KINDS
+              "nominal_size", "expected_design", "hole_unknown", "classify", "unmatched") + GATE_KINDS
 TOLERANCES = ("height_class_boundary_mm", "hole_min_diameter_mm", "width_tolerance_mm", "height_tolerance_mm",
               "hole_diameter_tolerance_mm")
 
@@ -496,6 +501,22 @@ def _expected_design(policy: Policy, request: c.Request, can_reobserve: bool) ->
     return _remeasure(policy, request, why, can_reobserve)
 
 
+def _hole_unknown(policy: Policy, request: c.Request, can_reobserve: bool) -> _Outcome | None:
+    """rules_v3 R11: a known family whose spec dispositions differ by the hole, with the hole state unknown (also a
+    "present" narrower than the presence minimum). An unknown shape or height class is left to the other rules."""
+    spec, observation = policy.spec, request.observation
+    shape, height_class = _family(spec, observation)
+    if shape is None or height_class is None or _effective_hole(spec, observation.hole) != "unknown":
+        return None
+    if not _hole_is_deciding(spec, observation):
+        return None
+    designs = spec.candidates(shape, height_class)
+    why = (f"The hole state is unknown and {shape}, height class {height_class} is "
+           f"{' or '.join(sorted({d.disposition for d in designs}))} by the hole "
+           f"({', '.join(d.design for d in designs)}).")
+    return _remeasure(policy, request, why, can_reobserve)
+
+
 def _classify(policy: Policy, request: c.Request, can_reobserve: bool) -> _Outcome | None:
     spec, observation = policy.spec, request.observation
     shape, height_class = _family(spec, observation)
@@ -534,6 +555,7 @@ _APPLY = {
     "height_bounds": _height_bounds,
     "nominal_size": _nominal_size,
     "expected_design": _expected_design,
+    "hole_unknown": _hole_unknown,
     "classify": _classify,
     "unmatched": _unmatched,
 }
