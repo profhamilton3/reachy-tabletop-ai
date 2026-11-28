@@ -684,7 +684,8 @@ def test_the_zoom_analyser_reports_the_refocus_and_the_exact_lens_restore():
     _, files, capture = analyse.load(fov_run(lens).build_zip({}))
     assert capture["start_lens"] == INTER
     result = analyse.analyze_zoom(capture, files)
-    assert result["restore_status"] == "lens restored exactly: left zoom 270, focus 331; right zoom 270, focus 321"
+    assert result["restore_status"] == ("lens restored exactly: left zoom 270, focus 331, level INTER; right zoom 270, "
+                                        "focus 321, level INTER")
     assert len(result["refocus"]) == 6 and all(r["outcome"] == "applied" for r in result["refocus"])
     flat_lens = FakeLens(flat())
     _, files, capture = analyse.load(fov_run(flat_lens).build_zip({}))
@@ -937,3 +938,141 @@ def test_the_viewer_shares_one_lock_across_runs_and_can_forget_it():
         assert app.state.run.focus_lock is app.state.focus_lock
         assert client.delete("/api/stereo/focus-lock").json()["levels"] == {}
         assert app.state.focus_lock.levels == {}
+
+
+# --- #100: the exact restore verifies the zoom level too (sim backend) --------------------------------------------
+
+class SimCamera:
+    """One eye as the simulator serves it through reachy_sdk (#100): the level alone drives the field of view; the raw
+    zoom and focus integers start at 0 and store what is sent without changing the picture (a sweep is flat: "no
+    focus effect"), and a level command leaves them alone; ZERO is refused as a level (confirmed on the sim,
+    2026-10-20)."""
+
+    def __init__(self, level):
+        self._level, self.zoom, self.focus = level, 0, 0
+
+    @property
+    def zoom_level(self):
+        return self._level
+
+    @zoom_level.setter
+    def zoom_level(self, value):
+        if value == "ZERO":
+            raise ValueError("ZERO is not a commandable zoom level")
+        self._level = value
+
+
+
+def sim_viewer(start_level):
+    """The viewer on --source sim with live zoom commands, its lens and zoom requests answered by the SDK process's
+    own code (LensCommander, ZoomSetter, _lens_result) over SimCamera, and fed back through the service."""
+    import dataclasses
+
+    from reachy_ai.camera_zoom import ZoomSetter
+    from tests.test_data_capture import settle
+
+    service, http = viewer(source="sim", level=start_level)
+    service.settings = dataclasses.replace(service.settings, zoom_commands=True)
+    client = types.SimpleNamespace(left_camera=SimCamera(start_level), right_camera=SimCamera(start_level))
+    commander = LensCommander(client, dry_run=False, settle_s=0.0, sleep=lambda s: None)
+    setter = ZoomSetter(client, dry_run=False, resolve=lambda name: name, sleep=lambda s: None)
+    for eye in ("left", "right"):  # the SDK process's lens diagnostics at connection
+        service._accept({"kind": "diagnostics", "section": eye, "values": commander.read_eye(eye)})
+
+    def request_lens(op, eye=None, value=None, timeout_s=60.0):
+        message = _lens_result(commander, {"id": "lens", "op": op, "eye": eye, "value": value})
+        message["finished_ns"] = time.monotonic_ns()
+        service._accept(message)
+        return message["records"]
+
+    def request_zoom(level, timeout_s=30.0):
+        message = {"kind": "zoom_result", "id": "zoom", "dry_run": False, "records": setter.set_both(level),
+                   "finished_ns": time.monotonic_ns()}
+        service._accept(message)
+        return message["records"]
+
+    service.request_lens, service.request_zoom = request_lens, request_zoom
+    return service, http, client, settle
+
+
+def sim_fov_run(start_level):
+    service, http, client, settle = sim_viewer(start_level)
+    base = "/api/stereo/capture-run"
+    with http as api:
+        assert api.post(base, json={"procedure": "zoom_fov"}).status_code == 200
+        assert api.post(base + "/steps/zoom_start/zoom", json={}).status_code == 200
+        for level in ("OUT", "INTER", "IN"):
+            step = f"{base}/steps/zoom_{level.lower()}"
+            assert api.post(step + "/zoom", json={"confirm": True}).json()["records"][0]["after"] == level
+            sweep = api.post(step + "/focus", json={"confirm": True}).json()["records"]
+            assert {r["outcome"] for r in sweep} == {"no_focus_effect"}  # the sim renders sharp at every focus
+            settle(service)
+            assert api.post(step + "/capture").status_code == 200
+        restore = api.post(base + "/steps/zoom_restore/zoom", json={"confirm": True})
+        assert restore.status_code == 200, restore.json()
+        return restore.json()["records"], client, service
+
+
+@pytest.mark.parametrize("start", ["OUT", "INTER"])
+def test_zoom_fov_v5_on_the_sim_ends_at_the_starting_level(start):
+    records, client, service = sim_fov_run(start)
+    assert client.left_camera.zoom_level == client.right_camera.zoom_level == start
+    for record in records:
+        assert record["mode"] == "raw" and record["target"] == {"zoom": 0, "focus": 0}
+        assert record["commands"] == []  # the raw integers already "matched": nothing raw was sent
+        assert record["level_restore"] == {"target": start, "before": "IN", "ok": True, "after": start, "error": None}
+        assert record["level_after"] == start and record["level_ok"] is True and record["ok"] is True
+        assert "manual" not in record
+    assert {service.diagnostics[e]["zoom_level"] for e in ("left", "right")} == {start}
+
+
+def test_a_zero_start_on_the_sim_is_not_reported_restored():
+    """Before #100 this restore reported ok while the level stayed at IN."""
+    records, client, _ = sim_fov_run("ZERO")
+    assert client.left_camera.zoom_level == "IN"  # ZERO cannot be commanded: the level stays where it was
+    for record in records:
+        assert record["ok"] is False and record["level_ok"] is False and record["manual"] is True
+        assert "level_restore" not in record  # nothing is tried that the SDK refuses
+        assert "reads IN, not the starting ZERO" in record["note"] and "restart it" in record["note"]
+
+
+def test_the_exact_restore_is_ok_only_when_the_raw_values_and_the_level_match():
+    """The robot's case: raw integers that move the lens. A level command that moves the raw values is followed by
+    the raw restore again; an unknown starting level cannot be confirmed."""
+    lens = FakeLens(peaked(), state=INTER)
+    run = proc.CaptureRun(proc.get_procedure("zoom_fov"))
+    run.apply_zoom("zoom_start", RecordingSetter(start="INTER"), False, lens=lens)
+    lens.set_level("IN")
+    for eye in ("left", "right"):  # a lens whose level reads IN although its integers are the INTER preset
+        lens.state[eye].update(zoom=270, focus=INTER[eye]["focus"], zoom_level="IN")
+    records = run.apply_zoom("zoom_restore", RecordingSetter(), True, lens=lens)
+    assert ("set_level", "INTER") in lens.calls
+    assert all(r["ok"] and r["level_ok"] and r["level_restore"]["before"] == "IN" for r in records)
+    assert lens.state == INTER  # the level preset's focus was put back to the starting integer
+    assert [c for c in lens.calls if c[0] == "set_focus"] == [("set_focus", "right", 321)]  # left: preset = start
+
+    unknown = proc.CaptureRun(proc.get_procedure("zoom_fov"))
+    start = {e: {**INTER[e], "zoom_level": None} for e in ("left", "right")}
+    unknown.apply_zoom("zoom_start", RecordingSetter(start="INTER"), False, lens=FakeLens(peaked(), state=start))
+    records = unknown.apply_zoom("zoom_restore", RecordingSetter(), True, lens=FakeLens(peaked(), state=start))
+    assert all(not r["ok"] and r["manual"] and "level was not read" in r["note"] for r in records)
+
+
+def test_the_focus_check_restore_choice_verifies_the_level_too():
+    lens = FakeLens(peaked(), state=INTER)
+    run = proc.CaptureRun(proc.get_procedure("focus_check"))
+    run.apply_focus("focus_read", lens)
+    for eye in ("left", "right"):
+        lens.state[eye]["zoom_level"] = "OUT"
+    records = run.apply_focus("focus_finish", lens, True, choice="restore")
+    assert all(r["choice"] == "restore" and r["ok"] and r["level_after"] == "INTER" for r in records)
+
+
+def test_the_analyser_reports_a_level_that_was_not_restored():
+    records, _, _ = sim_fov_run("ZERO")
+    status, findings = analyse.raw_restore_findings({r["eye"]: r for r in records})
+    assert status is None and len(findings) == 2
+    assert all("zoom level reads IN, not the starting ZERO" in f for f in findings)
+    good, _, _ = sim_fov_run("OUT")
+    status, findings = analyse.raw_restore_findings({r["eye"]: r for r in good})
+    assert findings == [] and "level OUT" in status

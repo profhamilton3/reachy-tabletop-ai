@@ -203,6 +203,11 @@ def raw_restore_findings(last):
         got = r.get("after") or {}
         if r.get("dry_run"):
             findings.append(f"Restore to {want} ({eye}) was a dry run: nothing was sent.")
+        elif not r.get("ok") and r.get("level_ok") is False and all(
+                got.get(k) == target.get(k) for k in ("zoom", "focus")):
+            # #100: the integers are back but the level is not (the simulator keeps the integers stable)
+            findings.append(f"Restore FAILED ({eye}): zoom and focus are back ({want}), but the zoom level reads "
+                            f"{r.get('level_after')}, not the starting {r.get('target_level')}. {r.get('note') or ''}")
         elif not r.get("ok"):
             findings.append(f"Restore FAILED ({eye}): requested {want}, read back zoom {got.get('zoom')}, focus "
                             f"{got.get('focus')}; set the lens back by hand (zoom_homing() re-references the motors).")
@@ -210,6 +215,7 @@ def raw_restore_findings(last):
     if not findings and last:
         status = ("lens restored exactly: " + "; ".join(
             f"{eye} zoom {(r.get('after') or {}).get('zoom')}, focus {(r.get('after') or {}).get('focus')}"
+            + (f", level {r['level_after']}" if r.get("level_after") else "")
             for eye, r in last.items()))
     return status, findings
 

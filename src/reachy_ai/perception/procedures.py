@@ -843,13 +843,66 @@ class CaptureRun:
         return records
 
     def _restore_lens(self, step: Step, lens, confirmed: bool) -> list[dict]:
-        """Set the starting raw zoom, then focus, back on each eye and verify by read-back. Needs the confirm."""
+        """Set the starting raw zoom, then focus, back on each eye, then verify the zoom LEVEL too (#100). Needs the
+        confirm."""
         if not confirmed:
             raise ZoomNotConfirmed("A zoom command needs the operator's explicit confirm.")
         self.commands_attempted = True
         sent = self.zoom_commands.setdefault(step.id, [])
-        records = [self._restore_eye(lens, eye, self._lens_start[eye]) for eye in EYES]
+        records = self._restore_exact(lens)
         sent.extend(records)
+        return records
+
+    def _restore_exact(self, lens) -> list[dict]:
+        """The exact lens restore, both eyes: the raw integers, then the zoom level read-back (#100).
+
+        The raw zoom and focus alone do not prove the level is back: the simulator keeps the integers stable (0) and
+        drives its field of view from the level, so the integers "match" while the level stays where the last command
+        left it. So after the raw restore each eye's level is read back. If it differs from the starting level and that
+        level can be commanded, the level is set too, and then any raw value the level command moved is set back
+        again. A record is ok only when the raw zoom, the raw focus AND the level all match the start."""
+        records = [self._restore_eye(lens, eye, self._lens_start[eye]) for eye in EYES]
+        if lens.dry_run:
+            return records
+        start = {eye: self._lens_start[eye].get("zoom_level") for eye in EYES}
+        wrong = [r["eye"] for r in records if r["after"].get("zoom_level") != start[r["eye"]]]
+        levels = set(start.values())
+        if wrong and len(levels) == 1 and next(iter(levels)) in ZOOM_ORDER:
+            level = next(iter(levels))
+            level_records = {r["eye"]: r for r in lens.set_level(level)}
+            again = {eye: self._restore_eye(lens, eye, self._lens_start[eye]) for eye in EYES}
+            for record in records:
+                eye = record["eye"]
+                record["level_restore"] = {"target": level, "before": record["after"].get("zoom_level"),
+                                           **{k: (level_records.get(eye) or {}).get(k)
+                                              for k in ("ok", "after", "error")}}
+                record["commands"] += again[eye]["commands"]
+                record["after"] = again[eye]["after"]
+        for record in records:
+            eye = record["eye"]
+            raw_ok = all(record["after"].get(k) == record["target"][k] for k in ("zoom", "focus"))
+            record["level_after"] = record["after"].get("zoom_level")
+            record["level_ok"] = start[eye] is not None and record["level_after"] == start[eye]
+            record["ok"] = raw_ok and record["level_ok"]
+            if record["ok"]:
+                record.pop("manual", None)
+                record.pop("note", None)
+                continue
+            record["manual"] = True
+            if not raw_ok:
+                record["note"] = (f"The starting zoom {record['target']['zoom']} and focus {record['target']['focus']} "
+                                  "could not be confirmed by read-back: set the lens back by hand (zoom_homing() "
+                                  "re-references the motors).")
+            elif start[eye] is None:
+                record["note"] = ("The raw zoom and focus are back, but the starting zoom level was not read, so the "
+                                  "level cannot be confirmed: check it, and set it by hand if needed.")
+            elif start[eye] not in ZOOM_ORDER:
+                record["note"] = (f"The raw zoom and focus are back, but the level reads {record['level_after']}, not "
+                                  f"the starting {start[eye]}, and {start[eye]} cannot be commanded as a level through "
+                                  "the SDK: set the lens back by hand (in the simulator, restart it).")
+            else:
+                record["note"] = (f"The raw zoom and focus are back, but the level reads {record['level_after']}, not "
+                                  f"the starting {start[eye]}, after a level command: set it by hand.")
         return records
 
     @staticmethod
@@ -867,7 +920,7 @@ class CaptureRun:
                                        if k in ("action", "target", "sent", "ok", "error")})
         after = before if lens.dry_run else lens.read()[eye]  # a dry run changes nothing
         record["after"] = after
-        record["ok"] = all(after.get(k) == target[k] for k in ("zoom", "focus")) and not lens.dry_run
+        record["ok"] = all(after.get(k) == target[k] for k in ("zoom", "focus")) and not lens.dry_run  # raw only
         if not record["ok"] and not lens.dry_run:
             record.update(manual=True, note=f"The starting zoom {target['zoom']} and focus {target['focus']} could not "
                                             "be confirmed by read-back: set the lens back by hand (zoom_homing() "
@@ -1054,8 +1107,7 @@ class CaptureRun:
                 return [{"action": "finish", "choice": "restore", "eye": eye, "ok": False, "manual": True,
                          "note": "The starting zoom and focus were not read, so they cannot be restored: set the "
                                  "lens back by hand."} for eye in EYES]
-            return [{**self._restore_eye(lens, eye, self._lens_start[eye]), "action": "finish", "choice": "restore"}
-                    for eye in EYES]
+            return [{**record, "action": "finish", "choice": "restore"} for record in self._restore_exact(lens)]
         sweeps = self.last_sweeps()
         records = []
         for eye in EYES:
