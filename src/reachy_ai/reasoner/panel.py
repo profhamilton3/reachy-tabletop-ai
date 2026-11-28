@@ -2,14 +2,18 @@
 
 The routes live under /api/disposition and work the same with --source sim and --source robot. Nothing here moves
 anything: a decision is a record, and on the robot a person carries it out (#66 keeps the arm gated). The only reads
-of the robot are the pre-capture health check that fills the request's health block. The one thing written on the
-server is the DecisionStore. Images are not written: a captured pair's bundle is held in memory for download, and
-the store keeps its name and SHA-256.
+of the robot are the pre-capture health check that fills the request's health block. What is written on the
+server is the DecisionStore and, for a decision made on a part scene (below), two JSON documents beside it. Images are
+not written: a captured pair's bundle is held in memory for download, and the store keeps its name and SHA-256.
 
 Two inputs, never mixed:
 - a part analysis (input_source "perceived", #84): the observation the part analysers measured from the current
   "Part presentation" run, with that run's bundle. It is taken as measured, with nothing typed in, and one look
-  serves one request of a case;
+  serves one request of a case. When the operator has added exactly that analysis to the scene memory (#101, "Add to
+  scene memory"), the request's observation is the part scene's annex observation (identical to the analysis's), the
+  decision carries one more reason, PART_SCENE, naming the scene_id, and the scene's perceived_scene.v1 and
+  part_scene.v1 documents are kept as evidence in <store stem>_evidence/decision-<id>/ beside the store (the decision
+  store's schema and the disposition contract are unchanged). With no scene built, nothing differs;
 - a captured pair (input_source "perceived"). A single pair is not part perception, so the observation says that
   nothing was measured; the pair is kept as evidence. Numbers a person typed are not "perceived", so none are taken;
 - sim truth (input_source "sim_truth", --source sim only), for development: the operator gives the values, with
@@ -57,6 +61,8 @@ NO_MOTION_NOTE = "A decision is a proposal. Nothing here moves the robot; a pers
 REPORT_NOTE = ("Proposals only, from development cases. No file is changed: a change is a new, reviewed policy file "
                "version.")
 OBSERVATION_FIELDS = ("kind", "height_mm", "width_mm", "hole", "orientation")
+PART_SCENE_RULE_ID = "PART_SCENE"
+PART_SCENE_TEXT = "Decided on a part scene kept in the scene memory (#101), its documents kept as evidence: "
 MAX_TEXT_CHARS = 4000
 MAX_BUNDLES = 4
 _REPOSITORY = Path(__file__).resolve().parents[3]
@@ -199,11 +205,13 @@ def unmeasured_observation(bundle: c.Bundle) -> c.Observation:
 # ---------------------------------------------------------------- routes
 
 def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, store_path,
-                   policy_dir: Path | str = p.POLICY_DIR, part_latest=None):
+                   policy_dir: Path | str = p.POLICY_DIR, part_latest=None, part_scene_latest=None):
     """Mount /api/disposition/* on the viewer app. `health_report()` gives a pre-capture report dict,
     `make_pair_bundle(pair_id)` a held pair's zip, `part_latest()` the last part analysis as (PartResult, bundle
-    name, bundle bytes) or None, and `reasoner` is ai.AIReasoner or None (off)."""
+    name, bundle bytes) or None, `part_scene_latest()` the part scene built for exactly that analysis as (PartScene,
+    perceived_scene JSON, part_scene JSON) or None, and `reasoner` is ai.AIReasoner or None (off)."""
     policy_dir = Path(policy_dir)
+    evidence_root = Path(store_path).parent / f"{Path(store_path).stem}_evidence"
     lock = threading.Lock()  # one decision at a time: the re-observation count and the AI call limits need it
     held = app.state.disposition = {
         "learning": False, "selected": {kind: default for kind, (_, default) in POLICY_FILES.items()},
@@ -284,7 +292,7 @@ def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, 
         held["learning"] = on
         return state()
 
-    def new_request(opened, case_in, input_in, health) -> tuple[c.Request, tuple[str, bytes] | None]:
+    def new_request(opened, case_in, input_in, health) -> tuple[c.Request, tuple[str, bytes] | None, tuple | None]:
         case_in = _fields("case", case_in, ("case_id", "split", "instance_id", "lot", "expected_design_id"),
                           ("split", "instance_id", "lot"))
         input_in = _fields("input", input_in, ("mode", "pair_id", "observation", "degradation", "path_feasibility"),
@@ -300,7 +308,7 @@ def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, 
                        if getattr(case, f.name) != getattr(earlier[-1].case, f.name)]
             raise HTTPException(409, f"Case {case_id} is already recorded with another {', '.join(changed)}. A "
                                      "re-observation keeps them; another presentation needs a new case_id.")
-        bundle = None
+        bundle, part_scene = None, None
         if input_in["mode"] == "pair":
             if set(input_in) - {"mode", "pair_id"}:
                 raise HTTPException(422, "A captured pair takes no typed observation. " + PAIR_NOTE)
@@ -319,6 +327,14 @@ def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, 
                 raise HTTPException(409, "Analyse a Part presentation run first (Data capture)")
             result, name, data = latest
             observation, bundle = result.observation, (name, data)
+            built = None if part_scene_latest is None else part_scene_latest()
+            if built is not None:
+                # a part scene was built for exactly this analysed bundle: its annex carries the same observation
+                (record,) = built[0].parts
+                if record.observation != observation:
+                    raise HTTPException(409, "The part scene's observation differs from the analysis: add the "
+                                             "current analysis to the scene memory again")
+                observation, part_scene = record.observation, built
             if any(r.observation.bundle is not None and r.observation.bundle.sha256 == observation.bundle.sha256
                    for r in earlier):
                 raise HTTPException(409, f"This look is already one of case {case_id}'s observations: capture and "
@@ -336,11 +352,25 @@ def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, 
             request_id=f"req-{uuid.uuid4().hex}",
             created_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), input_source=input_source,
             source=settings.source, degradation=degradation, reobservation_count=count, case=case, health=health,
-            observation=observation, twin=twin), bundle
+            observation=observation, twin=twin), bundle, part_scene
 
-    def decision_response(decision_id: int, request: c.Request, decision: c.Decision, files: dict | None = None):
+    def keep_scene_evidence(decision_id: int, part_scene: tuple) -> dict:
+        """Write the part scene's two documents beside the store, under the decision's id. A write failure does not
+        undo the decision (it is recorded): it is reported."""
+        directory = evidence_root / f"decision-{decision_id}"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "perceived_scene.json").write_text(part_scene[1])
+            (directory / "part_scene.json").write_text(part_scene[2])
+        except OSError as exc:
+            return {"scene_id": part_scene[0].scene.scene_id, "evidence_error": str(exc)}
+        return {"scene_id": part_scene[0].scene.scene_id, "evidence_dir": str(directory)}
+
+    def decision_response(decision_id: int, request: c.Request, decision: c.Decision, files: dict | None = None,
+                          scene: dict | None = None):
         report = request.health.precapture
         return {
+            "part_scene": scene,
             "decision_id": decision_id,
             "request": {"request_id": request.request_id, **request.case.to_dict(),
                         "reobservation_count": request.reobservation_count, "source": request.source,
@@ -377,12 +407,14 @@ def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, 
                 health = None if request_id is not None else c.health_from_report(health_report())
                 with store() as opened:
                     if request_id is not None:
-                        request, bundle = opened.request(request_id), None
+                        request, bundle, part_scene = opened.request(request_id), None, None
                         if request.source != settings.source:
                             raise HTTPException(409, f"That request is from --source {request.source}")
                     else:
-                        request, bundle = new_request(opened, case, input, health)
+                        request, bundle, part_scene = new_request(opened, case, input, health)
                     extra = (c.Reason(LEARNING_RULE_ID, LEARNING_TEXT),) if held["learning"] else ()
+                    if request_id is None and part_scene is not None:
+                        extra += (c.Reason(PART_SCENE_RULE_ID, PART_SCENE_TEXT + part_scene[0].scene.scene_id),)
                     if with_ai:
                         decision_id, decision = ai.decide_once(reasoner, opened, request, policy, prompt,
                                                                configuration, sha, extra)
@@ -408,7 +440,8 @@ def install_routes(app, *, settings, health_report, make_pair_bundle, reasoner, 
                                  ("split", decision.policy.split_sha256), ("prompt", decision.policy.prompt_sha256)):
                 if kind in used:
                     used[kind]["sha256"] = digest  # the bytes the decision was made from
-            return decision_response(decision_id, request, decision, used)
+            scene = None if part_scene is None else keep_scene_evidence(decision_id, part_scene)
+            return decision_response(decision_id, request, decision, used, scene)
         finally:
             lock.release()
 

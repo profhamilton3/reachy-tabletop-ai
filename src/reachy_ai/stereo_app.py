@@ -35,7 +35,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from reachy_ai.audio import speech
 from reachy_ai.audio.audio_client import AudioClient
 from reachy_ai.camera_zoom import EYES, calibration_id, focus_by_eye, lens_readings, normalize_zoom, zoom_status
-from reachy_ai.config import DECISION_STORE_PATH, HEAD_PRESETS
+from reachy_ai.config import DECISION_STORE_PATH, HEAD_PRESETS, SCENE_MEMORY_PATH
 from reachy_ai.games.t3_viewer import install_routes as install_t3_routes
 from reachy_ai.health import precapture
 from reachy_ai.pair_bundle import BundleTooLarge, build_bundle, json_bytes, viewer_version
@@ -180,7 +180,7 @@ class _ServiceGripper:
 
 def create_app(settings: StereoSettings, service: StereoService | None = None, detector_model=None, detector=None,
                sim_lens="distorted", stereo_calibration=None, depth_analyzer=None, audio_client=None,
-               reasoner=_FROM_ENVIRONMENT, decision_store_path=None, policy_dir=None):
+               reasoner=_FROM_ENVIRONMENT, decision_store_path=None, policy_dir=None, scene_memory_path=None):
     camera = service or StereoService(settings)
     audio = audio_client or AudioClient()
     analyzer = detector or PairDetector(detector_model or DEFAULT_MODEL)
@@ -726,13 +726,14 @@ def create_app(settings: StereoSettings, service: StereoService | None = None, d
                     "neck_sign_check": camera.diagnostics.get("neck_sign_check")}
 
     install_part_routes(app, current_run=current_run, run_lock=run_lock, versions=bundle_versions,
-                        profile_zoom=lambda: depth.status().get("profile", {}).get("zoom_level"))
+                        profile_zoom=lambda: depth.status().get("profile", {}).get("zoom_level"),
+                        scene_memory_path=scene_memory_path or SCENE_MEMORY_PATH, source=settings.source)
     install_t3_routes(app, camera=camera, settings=settings, zoom_context=zoom_context, depth=depth,
                       capture_record=capture_record, analyze_pair=analyze_pair, make_pair_bundle=make_pair_bundle,
                       history_dir=settings.t3_history_dir, speak=lambda text: speech.speak(text, client=audio))
     disposition_panel.install_routes(
         app, settings=settings, health_report=health_report, make_pair_bundle=make_pair_bundle,
-        part_latest=app.state.part_latest,
+        part_latest=app.state.part_latest, part_scene_latest=app.state.part_scene_latest,
         reasoner=reasoner_ai.build_reasoner() if reasoner is _FROM_ENVIRONMENT else reasoner,
         store_path=decision_store_path or DECISION_STORE_PATH,
         **({} if policy_dir is None else {"policy_dir": policy_dir}))
