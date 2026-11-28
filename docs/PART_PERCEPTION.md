@@ -116,8 +116,9 @@ the "between captures" part of a bound is zero here and will not be on the robot
 | hole diameter (true 25.4 mm) | reads 1.2 mm wide on average, largest error 1.8; bound holds 120 / 120 (before the 2026-11-28 rim fix; see below) |
 | flags raised on these clear views | none |
 
-The height bias is similar on all three rows (−1.9, −2.3, −1.6 mm). It was **not** corrected: a correction fitted to
-the sim would say nothing about the real lens.
+The height bias is similar on all three rows (−1.9, −2.3, −1.6 mm). These numbers are the UNCORRECTED ones; a
+simulator-only correction was added afterwards (see "Measurement calibration (sim, v1)"). It says nothing about the
+real lens, and a robot capture is never corrected.
 
 ### The other development cases (black and family scenes)
 
@@ -236,6 +237,65 @@ as it is. Options, none applied:
 3. A per-measurement bias calibration (Part 2 of this work) corrects the mean over all scenes, but not a dependence on
    brightness.
 4. Leave it: a straddle is a re-look, never a wrong decision. Every decision so far matched the spec.
+
+### Measurement calibration (sim, v1)
+
+**What.** `config/perception/measurement_calibration_sim_v1.yaml` holds one additive bias for each of `height_mm`,
+`width_mm` and `hole_diameter_mm`: height **−1.971 mm** (n 240, median −1.775, SD 1.170), width **+0.230 mm** (n 240,
+median 0.138, SD 0.403), hole diameter **+0.478 mm** (n 120, median 0.600, SD 0.293). It is `provisional: true`,
+`source: sim`. Fit rule (also in the file): bias = the MEAN error (measured − truth) over the upright and yaw (turned)
+cases of the black, random2026 and random7 scenes, each measurement over the cases where it was measured (hole
+diameter: holed parts read `present`). The family scene was NOT used (as in the grader's convention). The file lists
+every case with its part bundle's SHA-256, the date (2026-11-28), the analyser version (`silhouette-solid-fit.v1` and
+the git commit the fit ran at). **It must never be fitted on a held-out `split_v0` combination.** Reproduce it with
+`scripts/fit_measurement_calibration.py --cases <dir> --out config/perception/measurement_calibration_sim_v1.yaml`;
+the bundles hash the same on every build (the offline grader pins `entered_utc`; the viewer still stamps the time).
+
+**Where it is applied.** `part_perception.analyse` subtracts the bias (corrected = measured − bias) before the
+observation is built, so the sufficiency flags, configuration E and the part-scene adapter see corrected values;
+only for captures whose source is `sim`, and only for an upright measured part (the population the bias was fitted
+on). `details["solid"]` (height and footprint, which the part-scene adapter reads) is corrected with the same biases.
+The bounds are unchanged (conservative: the fit removes a mean, not the spread). A robot capture is not corrected: no
+robot calibration exists (`applied: false`, note "no robot measurement calibration: values uncorrected"). A missing or
+invalid file on a sim capture corrects nothing and records the error; it is never skipped silently.
+
+**Where it is recorded.** The disposition contract's `Observation` has no free field and the simulator vendors it, so
+it is not changed. The record is `details["measurement_calibration"]` (`applied`, `file`, `version`, `sha256` of the
+file, `source`, `corrections`, `uncorrected`, `note`), the part_scene.v1 annex's `measurement_calibration`, and a line in
+the viewer's part analysis. `grade_part_perception.py --no-calibration` runs the same code with the correction off.
+
+**Development numbers, no held-out case; fitted and evaluated on the same cases, so the "after" is optimistic.** The
+family scene was not used for the fit (its "after" is the only one not fitted on). 72 upright looks per scene; error =
+value − truth in mm, mean ± SD (n); bound median in mm (unchanged by the correction; the SD is unchanged too).
+
+| Scene | Measurement | Before | After |
+|---|---|---|---|
+| black | height | −2.02 ± 0.98 (72); 4.3 | −0.05 ± 0.98 (72); 4.3 |
+| black | width | +0.16 ± 0.39 (72); 2.3 | −0.07 ± 0.39 (72); 2.3 |
+| black | hole diameter | +0.36 ± 0.42 (36); 2.4 | −0.12 ± 0.42 (36); 2.4 |
+| family | height | −1.94 ± 1.18 (72); 4.4 | +0.03 ± 1.18 (72); 4.4 |
+| family | width | +0.30 ± 0.39 (72); 2.3 | +0.07 ± 0.39 (72); 2.3 |
+| family | hole diameter | +0.56 ± 0.16 (36); 2.4 | +0.08 ± 0.16 (36); 2.4 |
+| random2026 | height | −1.90 ± 1.09 (72); 4.4 | +0.07 ± 1.09 (72); 4.4 |
+| random2026 | width | +0.28 ± 0.39 (72); 2.3 | +0.05 ± 0.39 (72); 2.3 |
+| random2026 | hole diameter | +0.54 ± 0.17 (36); 2.4 | +0.06 ± 0.17 (36); 2.4 |
+| random7 | height | −1.93 ± 1.41 (72); 4.4 | +0.04 ± 1.41 (72); 4.4 |
+| random7 | width | +0.26 ± 0.46 (72); 2.3 | +0.03 ± 0.46 (72); 2.3 |
+| random7 | hole diameter | +0.54 ± 0.19 (36); 2.4 | +0.06 ± 0.19 (36); 2.4 |
+
+Configuration E (spec_v2 + rules_v3, the defaults in `reasoner/policy.py`), decided of the 72 upright looks, and how
+many of those decisions are the spec's `spec_disposition`:
+
+| Scene | Before: decided | as the spec says | After: decided | as the spec says |
+|---|---|---|---|---|
+| black | 30 / 72 | 30 / 30 | 33 / 72 | 33 / 33 |
+| family | 20 / 72 | 20 / 20 | 24 / 72 | 24 / 24 |
+| random2026 | 17 / 72 | 17 / 17 | 27 / 72 | 27 / 27 |
+| random7 | 17 / 72 | 17 / 17 | 23 / 72 | 23 / 23 |
+
+No decision, before or after, differs from the spec. Three looks moved the other way, from a decision to
+`remeasure` (the spec's disposition for that design is reject; not a wrong decision): family, random2026 and random7
+`up_210_r2c3`. The eight yaw (turned) looks per scene stay at 0 decided (remeasure) before and after.
 
 ## Into a perceived scene (#101)
 

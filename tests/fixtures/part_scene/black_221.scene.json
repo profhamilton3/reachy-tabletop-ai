@@ -83,20 +83,20 @@
       "centre_m": [
         0.22817,
         0.001198,
-        -0.37849
+        -0.377505
       ],
       "depth_iqr_m": 0.0,
       "kind": "cylinder",
       "kind_confidence": 0.9688,
       "quat_wxyz": null,
       "size_m": [
-        0.05023,
-        0.05023,
-        0.06542
+        0.05,
+        0.05,
+        0.06739
       ],
       "size_source": "measured",
       "source": {
-        "bundle_sha256": "ad5658d3e767d276990d00c84001b9cd7d1a177633c7bfd07d37a96bf8dd6edf",
+        "bundle_sha256": "95919beed483c990405847c3c966caa386217e43e0144189be6ad7e64e36502d",
         "captured_utc": "2026-11-28T12:00:00Z",
         "left_sha256": "3488d178f5c83380e5da66c44bca997bbef798eb44deb4b836ec4b7ea41cba1d",
         "neck_deg": [
@@ -112,7 +112,7 @@
       "surface_point_m": [
         0.22817,
         0.001198,
-        -0.34578
+        -0.34381
       ],
       "yaw_bound_deg": null
     }

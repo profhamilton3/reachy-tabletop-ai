@@ -6,11 +6,28 @@
         -0.01
       ],
       "measured_at": "IN",
+      "measurement_calibration": {
+        "applied": true,
+        "corrections": {
+          "height_mm": -1.971,
+          "width_mm": 0.23
+        },
+        "file": "config/perception/measurement_calibration_sim_v1.yaml",
+        "note": "provisional, fitted on development sim cases; each measured value is reduced by its bias; the bounds are unchanged",
+        "sha256": "313574746da45c7177d9af6777d784ae30d18f8c4a04c4b52bbe56a2d7278c91",
+        "source": "sim",
+        "uncorrected": {
+          "height_mm": 67.72,
+          "hole_diameter_mm": null,
+          "width_mm": 49.34
+        },
+        "version": "sim_v1"
+      },
       "object_index": 0,
       "observation": {
         "bundle": {
           "path": "part-presentation.zip",
-          "sha256": "91efcafe81aaa15c329608fb406c99ac6b2238f5949a59a094981b350a2707b8"
+          "sha256": "c4de9ee1d464cb14417f3465a9ff1c1ceacac16f50846d2d44fe84b79e1c091b"
         },
         "colour": {
           "confidence": 1.0,
@@ -24,7 +41,7 @@
         },
         "height_mm": {
           "bound": 4.14,
-          "value": 67.72
+          "value": 69.69
         },
         "hole": {
           "diameter_mm": null,
@@ -42,11 +59,11 @@
         },
         "width_mm": {
           "bound": 2.22,
-          "value": 49.34
+          "value": 49.11
         }
       },
-      "part_bundle_sha256": "91efcafe81aaa15c329608fb406c99ac6b2238f5949a59a094981b350a2707b8",
-      "reference_bundle_sha256": "f11ea8c886490232fad9889e290d007fdf2834b438eb781109bbee479af69a19"
+      "part_bundle_sha256": "c4de9ee1d464cb14417f3465a9ff1c1ceacac16f50846d2d44fe84b79e1c091b",
+      "reference_bundle_sha256": "5d8144f1b37f60549eb4e8d291e6572723f9700cd0065ae7d966af81b7f2e138"
     }
   ],
   "scene_id": "0123456789abcdef0123456789abcdef",

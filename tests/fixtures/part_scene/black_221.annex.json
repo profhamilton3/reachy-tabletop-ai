@@ -6,11 +6,29 @@
         0.0
       ],
       "measured_at": "IN",
+      "measurement_calibration": {
+        "applied": true,
+        "corrections": {
+          "height_mm": -1.971,
+          "hole_diameter_mm": 0.478,
+          "width_mm": 0.23
+        },
+        "file": "config/perception/measurement_calibration_sim_v1.yaml",
+        "note": "provisional, fitted on development sim cases; each measured value is reduced by its bias; the bounds are unchanged",
+        "sha256": "313574746da45c7177d9af6777d784ae30d18f8c4a04c4b52bbe56a2d7278c91",
+        "source": "sim",
+        "uncorrected": {
+          "height_mm": 65.42,
+          "hole_diameter_mm": 26.0,
+          "width_mm": 50.23
+        },
+        "version": "sim_v1"
+      },
       "object_index": 0,
       "observation": {
         "bundle": {
           "path": "part-presentation.zip",
-          "sha256": "ad5658d3e767d276990d00c84001b9cd7d1a177633c7bfd07d37a96bf8dd6edf"
+          "sha256": "95919beed483c990405847c3c966caa386217e43e0144189be6ad7e64e36502d"
         },
         "colour": {
           "confidence": 1.0,
@@ -24,12 +42,12 @@
         },
         "height_mm": {
           "bound": 4.4,
-          "value": 65.42
+          "value": 67.39
         },
         "hole": {
           "diameter_mm": {
             "bound": 2.4,
-            "value": 26.0
+            "value": 25.52
           },
           "state": "present"
         },
@@ -45,11 +63,11 @@
         },
         "width_mm": {
           "bound": 2.31,
-          "value": 50.23
+          "value": 50.0
         }
       },
-      "part_bundle_sha256": "ad5658d3e767d276990d00c84001b9cd7d1a177633c7bfd07d37a96bf8dd6edf",
-      "reference_bundle_sha256": "f11ea8c886490232fad9889e290d007fdf2834b438eb781109bbee479af69a19"
+      "part_bundle_sha256": "95919beed483c990405847c3c966caa386217e43e0144189be6ad7e64e36502d",
+      "reference_bundle_sha256": "5d8144f1b37f60549eb4e8d291e6572723f9700cd0065ae7d966af81b7f2e138"
     }
   ],
   "scene_id": "0123456789abcdef0123456789abcdef",
