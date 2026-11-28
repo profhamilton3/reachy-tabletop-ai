@@ -113,7 +113,7 @@ the "between captures" part of a bound is zero here and will not be on the robot
 | width error, mm | median 0.2, 95th percentile 1.0, largest 1.9; bound (median ± 2.3) holds 240 / 240 |
 | holed parts | `present` 120 / 120 |
 | solid parts | `absent` 119 / 120, `unknown` 1, never `present` |
-| hole diameter (true 25.4 mm) | reads 1.2 mm wide on average, largest error 1.8; bound holds 120 / 120 |
+| hole diameter (true 25.4 mm) | reads 1.2 mm wide on average, largest error 1.8; bound holds 120 / 120 (before the 2026-11-28 rim fix; see below) |
 | flags raised on these clear views | none |
 
 The height bias is similar on all three rows (−1.9, −2.3, −1.6 mm). It was **not** corrected: a correction fitted to
@@ -175,12 +175,67 @@ What still sends a look to `remeasure/reobserve` by R7 under spec_v2 (one look c
 | random, seed 2026 | 7 | 16 | 35 |
 | random, seed 7 | 7 | 18 | 35 |
 
-- The **hole diameter** is now the main cause in the coloured scenes: it reads about 1.2 mm wide, and its bound
-  against the ± 4 mm tolerance leaves little room. **Width** (± 3 mm against a bound of about ± 2.3) is next.
+- The **hole diameter** was the main cause in the coloured scenes: it read about 1.2 mm wide, and its bound against
+  the ± 4 mm tolerance left little room. That was a bug, fixed below. **Width** (± 3 mm against a bound of about
+  ± 2.3) is next.
 - Two looks (PART220 on r3c3, family and seed 7) were refused `spec_unknown` by R5: a tall cylinder with the hole
   `unknown` and no sufficiency flag matches two dispositions (accept, rework). Under rules_v3 (owner, 2026-11-28),
   R11 re-looks at them instead (remeasure/reobserve, then refer after two looks); nothing else of the 428 graded looks
   changes.
+
+### Why the coloured scenes decided half as often as black (investigated 2026-11-28)
+
+Under spec_v2 and rules_v3, E decided 28 / 72 on black and 13 to 14 / 72 in the coloured scenes. Per measurement
+(upright cases, mm, mean ± standard deviation of the error):
+
+| scene | height | width | hole diameter (bound, median) | before the fix |
+|---|---|---|---|---|
+| black | −2.02 ± 0.97 | +0.16 ± 0.38 | +0.36 ± 0.42 (2.4) | +0.87 ± 0.42 (2.8) |
+| family | −1.94 ± 1.17 | +0.30 ± 0.39 | +0.56 ± 0.16 (2.4) | +1.35 ± 0.28 (3.6) |
+| random, seed 2026 | −1.90 ± 1.08 | +0.28 ± 0.38 | +0.54 ± 0.17 (2.4) | +1.32 ± 0.27 (3.6) |
+| random, seed 7 | −1.93 ± 1.40 | +0.26 ± 0.46 | +0.54 ± 0.19 (2.4) | +1.36 ± 0.27 (3.6) |
+
+Height is the same in every scene. Most of the gap came from the hole diameter. It was a bug, now fixed:
+
+- **The cause.** The hole test scores each candidate circle by the step across it. Each angle's step is capped at
+  6 × the noise threshold, so that a few strong angles cannot carry a circle. On a pale or bright top face every angle
+  of the rim exceeds that cap, so the profile over radius is a **flat plateau**. The rim was placed in the middle of
+  the band within 80 % of the peak, and that band ran out along the plateau. A coloured part read about 0.8 mm wider,
+  with a bound about 0.8 mm wider, than a black one. 35 of 36 holed coloured parts then straddled the ± 4 mm
+  tolerance, against 8 on black.
+- **The fix** (`part_hole.py`): the cap still chooses the circle, and the rim's band is placed on the uncapped profile.
+  On a synthetic bore at four face brightnesses the old code read 26.0 to 26.8 mm (bound 2.4 to 3.2); it now reads
+  26.0 mm (bound 2.4) at all four (`test_the_hole_reads_the_same_rim_whatever_the_faces_contrast`). Nothing was fitted
+  to the palette: the fix is the same for every brightness.
+- **E after the fix:** black **30**, family **20**, seed 2026 **17**, seed 7 **17** of 72. Hole-diameter straddles drop
+  from 8 / 35 / 35 / 35 to 2 / 0 / 0 / 0. Hole presence is unchanged: present 36 / 36 on holed parts in every scene.
+
+**What is left: width on bright cylinders.** The remaining gap is width. Coloured cylinders read +0.34 to +0.49 mm
+wide against +0.20 to +0.32 on black. With a bound of about ± 2.3 against the ± 3 mm tolerance, any error over about
+0.7 mm straddles. That happens on 12 to 18 cylinders per coloured scene, against 5 on black. By the part's colour
+(upright cylinders, all scenes):
+
+| colour | n | width error | over 0.7 mm | outline edge width |
+|---|---|---|---|---|
+| black | 36 | +0.26 | 5 | 1.04 px |
+| blue | 54 | +0.30 | 12 | 1.05 px |
+| orange | 9 | +0.20 | 1 | 1.27 px |
+| green | 36 | +0.62 | 17 | 1.23 px |
+| yellow | 9 | +0.65 | 5 | 1.28 px |
+
+The two that read wide (green, yellow) also have the softest outlines. That points at **where the outline's edge is
+placed on a soft edge** (a fixed difference threshold sits further out on a softer, brighter-sided edge) rather than
+at a fault in the fit. I have not proven it. It is a contrast effect of the outline, not a colour rule, so it is left
+as it is. Options, none applied:
+
+1. Place each outline point at the half-height of its own edge (subpixel, contrast-normalised) instead of at a fixed
+   difference threshold. This is the general fix; it changes the silhouette for every part, so all bounds would need
+   re-grading.
+2. Widen the width bound with the measured edge width (an outline whose edge is 1.25 px wide is less certain than one
+   at 1.0 px). This is honest, but it re-looks more rather than deciding more.
+3. A per-measurement bias calibration (Part 2 of this work) corrects the mean over all scenes, but not a dependence on
+   brightness.
+4. Leave it: a straddle is a re-look, never a wrong decision. Every decision so far matched the spec.
 
 ## Into a perceived scene (#101)
 

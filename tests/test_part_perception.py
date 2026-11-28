@@ -379,6 +379,23 @@ def test_the_hole_test_reads_a_dim_or_a_see_through_bore_and_ignores_a_shadow_ed
         assert abs(reading.diameter_mm - 25.5) <= reading.bound_mm
 
 
+def test_the_hole_reads_the_same_rim_whatever_the_faces_contrast():
+    """#84 colour investigation: the strength cap flattened a high-contrast rim into a plateau, and a pale part read
+    wider, with a wider bound, than a dark one (this case: 26.0 mm, bound 2.4 at face level 40; 26.8 mm, bound 3.2 at
+    240). The rim is now placed on the uncapped profile, so the face's brightness no longer moves it."""
+    readings = []
+    for face_level in (40, 90, 160, 240):
+        image = np.zeros((400, 400, 3), np.uint8)
+        cv2.circle(image, (200, 200), 98, (face_level,) * 3, -1)
+        cv2.circle(image, (200, 200), 51, (10, 10, 10), -1)  # a dark bore, 25.5 mm across
+        image = cv2.GaussianBlur(image, (0, 0), 1.2)  # a soft edge, as rendered
+        face = part_hole.TopFace(0.0, 0.0, 0.03, 0.0, 0.0246, 0.0246, True)
+        readings.append(part_hole.read_hole([(image, FlatPose())], face))
+    assert {r.state for r in readings} == {"present"}
+    assert max(r.diameter_mm for r in readings) - min(r.diameter_mm for r in readings) <= 0.2, readings
+    assert len({r.bound_mm for r in readings}) == 1 and abs(readings[0].diameter_mm - 25.5) <= 0.6, readings
+
+
 # --- the viewer ----------------------------------------------------------------------------------------
 
 def show(service, name, zoom, sequence):
