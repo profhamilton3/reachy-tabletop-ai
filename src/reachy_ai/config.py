@@ -18,6 +18,8 @@ STEREO_CALIBRATION_PATH: str = os.environ.get(
 
 # The reasoner's decision memory (#82). Under outputs/, which is never committed.
 DECISION_STORE_PATH: str = os.environ.get("DECISION_STORE_PATH", "outputs/decisions/decisions.sqlite")
+# The viewer's "Add to scene memory" (#101, sim only); the memory keeps its scene documents beside it.
+SCENE_MEMORY_PATH: str = os.environ.get("SCENE_MEMORY_PATH", "outputs/scene_memory/scene_memory.sqlite")
 
 WORKSPACE_X_MIN: float = 0.20   # metres from robot base
 WORKSPACE_X_MAX: float = 0.80

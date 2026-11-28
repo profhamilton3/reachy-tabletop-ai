@@ -1034,6 +1034,10 @@ def main():
     parser.add_argument("--t3-history-dir", default="outputs/t3_history",
                         help="T3-Analysis history: one JSONL file per session, appended on each confirmed board "
                              "(the viewer's only server-side write; default outputs/t3_history, never committed)")
+    parser.add_argument("--scene-memory", default=None,
+                        help="scene memory file for the part analysis's 'Add to scene memory' (sim only; written "
+                             "only on the operator's confirm; default SCENE_MEMORY_PATH or "
+                             "outputs/scene_memory/scene_memory.sqlite)")
     parser.add_argument("--stereo-calibration", default=os.environ.get("REACHY_STEREO_CALIBRATION"),
                         help="Physical source's calibration profile (JSON); "
                              "default calibration/reachy12_stereo_2026_08_27.json")
@@ -1051,7 +1055,8 @@ def main():
     )
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     uvicorn.run(create_app(settings, detector_model=args.detector_model, sim_lens=args.sim_lens,
-                           stereo_calibration=args.stereo_calibration), host=args.bind, port=args.port,
+                           stereo_calibration=args.stereo_calibration,
+                           scene_memory_path=args.scene_memory), host=args.bind, port=args.port,
                 access_log=False, timeout_graceful_shutdown=3)
 
 

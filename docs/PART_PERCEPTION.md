@@ -208,6 +208,46 @@ scene paths (#80) take that document. Sim only.
 - `kind_confidence` is 1 − (the chosen solid's fit cost ÷ the best fit of the other kind), not a detector score.
   `stereo_*` are 0: there is no stereo matching.
 
+### Command line
+
+```bash
+python scripts/part_scene.py part.zip --reference empty-board.zip --head-sweep head-sweep.zip \
+    --captured-utc 2026-11-28T12:00:00Z --out out/part1
+```
+
+Writes `out/part1.perceived_scene.json` (validated by `scene_contract`) and `out/part1.part_scene.json` (the annex).
+A bundle does not record the measured scene, the mount or the rig epoch, so they are options: `--rig-layout-id`
+(default `FWDCenterLabSivaPool`), `--mount-id` (default `october-2026`), `--rig-epoch` (default 0: the epoch the head
+sweep and the part were captured under) and `--scene-name`. `--captured-utc` is used only when the bundle records no
+receive time. `--out-dir` puts the files elsewhere. Exit status 2, with the reason on stderr, when the inputs are
+refused (`PartSceneRefused`, `PartRefused`, `SceneRefused`); nothing is written then. Offline: nothing is moved or sent.
+
+### In the viewer: Add to scene memory
+
+Sim only (`--source sim`); a robot viewer refuses. The page's *Scene memory* box, and these routes:
+
+1. Run the **Head sweep** procedure and press *Keep this run as the head sweep* **before starting another run** (a new
+   run replaces the current one), or `PUT /api/stereo/part/head-sweep` with a head-sweep bundle `.zip` as the body.
+   The board pose is fitted at once. Keeping a sweep also records the scene memory's rig epoch at that time.
+2. Keep the empty-board reference and analyse the part as before.
+3. Tick *Confirm* and press *Add to scene memory* (`POST /api/stereo/part/scene` with `{"confirm": true}`; without it,
+   409). It builds the part scene from exactly the analysed run, the kept reference and the kept sweep, and adds it to
+   the `SceneMemoryStore` (one sighting; the part's rig epoch is the store's). Refused with 409 and the reason: no
+   analysis, no reference, no head sweep, a sweep from before the rig epoch changed, a part scene refusal, or a
+   store error. A new analysis drops the scene (it is of the older look).
+
+The store is `--scene-memory PATH` (default `SCENE_MEMORY_PATH`, else `outputs/scene_memory/scene_memory.sqlite`,
+beside the decision store's `outputs/decisions/`, and never committed). It is the one thing the part routes write, and
+only on the confirm.
+
+### In the decision
+
+When the decision panel decides in `mode: "part"` and a scene was added for exactly that analysed bundle, the request's
+observation is the annex's (identical to the analysis's), the decision carries a `PART_SCENE` reason naming the
+`scene_id`, and `perceived_scene.json` and `part_scene.json` are kept in `<decision store stem>_evidence/decision-<id>/`
+beside the decision store. The disposition contract and the decision store's schema are unchanged. With no scene
+built, the decision is exactly as before.
+
 ## Limits that hold today
 
 - **Robot:** there is no lens calibration at zoom OUT or IN (#4), so nothing metric is reported from a robot
