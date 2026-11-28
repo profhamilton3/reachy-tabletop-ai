@@ -34,6 +34,8 @@ ABSENT_SUPPORT = 0.45            # less than this for every circle: a clear face
 CLIPPED_FACE_LIMIT = 0.97        # a face this saturated shows nothing
 MIN_FACE_PIXELS_PER_MM = 0.9     # raw pixels per millimetre of face, below which a 15 mm opening is not resolved
 DIAMETER_FLOOR_BOUND_MM = 2.0
+RIM_SEARCH_STEPS = 3             # the uncapped profile's peak is looked for this many radius steps either side
+RIM_BAND_SHARE = 0.8             # the rim's band: radii whose uncapped strength is at least this share of the peak
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,7 @@ def read_hole(images_and_poses, face: TopFace) -> HoleReading:
 
     supports = np.zeros((len(centres), len(RADII_M)))
     strengths = np.zeros((len(centres), len(RADII_M)))
+    levels = np.zeros((len(centres), len(RADII_M)))  # the same, uncapped: where the rim is, whatever its contrast
     for j, radius in enumerate(RADII_M):
         fits = np.hypot(centres[:, 0], centres[:, 1]) + radius <= size - FACE_INSET_M
         if not fits.any():
@@ -168,6 +171,7 @@ def read_hole(images_and_poses, face: TopFace) -> HoleReading:
         steps = np.median(np.stack(measured), axis=0)
         supports[fits, j] = (steps >= threshold).mean(axis=1)
         strengths[fits, j] = np.minimum(steps, 6 * threshold).mean(axis=1) * supports[fits, j]
+        levels[fits, j] = steps.mean(axis=1) * supports[fits, j]
 
     best_support = float(supports.max())
     if best_support < ABSENT_SUPPORT:
@@ -186,14 +190,20 @@ def read_hole(images_and_poses, face: TopFace) -> HoleReading:
     score[:, :max(outer - 1, 0)] = -1.0
     i, j = np.unravel_index(int(score.argmax()), score.shape)
     # The samples sit EDGE_HALF_WIDTH_M either side, so a rim answers over a BAND of radii about that wide on each
-    # side of it: the rim is the band's middle (strength-weighted), not its outer end.
-    band = strengths[i] >= 0.8 * strengths[i, j]
-    low = high = int(j)
+    # side of it: the rim is the band's middle, not its outer end. The band is found on the UNCAPPED profile: the cap
+    # above (6 x threshold, so that a few strong angles cannot carry a circle) flattens a high-contrast rim into a
+    # plateau, and the band then ran out along it, so a pale or bright part read about 0.8 mm wider, with a wider
+    # bound, than a black one (#84 colour investigation, 2026-11-28).
+    profile = levels[i]
+    window = range(max(int(j) - RIM_SEARCH_STEPS, 0), min(int(j) + RIM_SEARCH_STEPS + 1, len(RADII_M)))
+    peak = max(window, key=lambda k: profile[k])
+    band = profile >= RIM_BAND_SHARE * profile[peak]
+    low = high = peak
     while low > 0 and band[low - 1]:
         low -= 1
     while high < len(RADII_M) - 1 and band[high + 1]:
         high += 1
-    radius = float(np.average(RADII_M[low:high + 1], weights=strengths[i, low:high + 1]))
+    radius = float(np.average(RADII_M[low:high + 1], weights=profile[low:high + 1]))
     spread_mm = float((RADII_M[high] - RADII_M[low]) * 1000)
     diameter = 2000 * radius
     bound = DIAMETER_FLOOR_BOUND_MM + spread_mm
