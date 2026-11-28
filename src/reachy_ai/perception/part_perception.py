@@ -41,6 +41,7 @@ import numpy as np
 from reachy_ai.camera_zoom import EYES
 from reachy_ai.pair_bundle import BadBundle, read_bundle
 from reachy_ai.perception import focus as focus_mod
+from reachy_ai.perception import measurement_calibration as mcal
 from reachy_ai.perception import part_colour, part_hole
 from reachy_ai.perception import part_geometry as pg
 from reachy_ai.reasoner import contract as c
@@ -445,10 +446,16 @@ def _fit_record(fit) -> dict:
             "params": {k: round(math.degrees(v) if k == "yaw" else v * 1000, 2) for k, v in fit.params.items()}}
 
 
-def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: str | None = None) -> PartResult:
+def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: str | None = None,
+            measurement_calibration: bool = True, calibration_file=None) -> PartResult:
     """The observation of one part presentation. `part` and `reference` are bundle paths, bytes or `Run`s;
     `reference` is a run of the same procedure with the board empty. `profile_zoom` is the zoom level the robot's
-    lens calibration is valid at (unused for the simulator)."""
+    lens calibration is valid at (unused for the simulator).
+
+    `measurement_calibration` (default on) subtracts the sim bias file's per-measurement bias from the height, the
+    width and a present hole's diameter of a SIM capture, before the observation is built (perception/
+    measurement_calibration.py); a robot capture is never corrected. `calibration_file` names another file (tests).
+    The record is `details["measurement_calibration"]`."""
     part = part if isinstance(part, Run) else load_run(part)
     reference = reference if isinstance(reference, Run) else load_run(reference)
     reasons = {name: [] for name in c.SUFFICIENCY_FLAGS}
@@ -550,17 +557,40 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
 
     if hole is None:
         hole = part_hole.HoleReading("unknown", None, None, 0.0, None, 0, "the top face was not examined")
-    details.update(shape_reason=why, hole=hole.to_dict(), colour=None if colour is None else colour.to_dict(),
+    height_mm = None if fit is None else round(fit.height_m * 1000, 2)
+    width_mm = None if fit is None else round(width_m(fit) * 1000, 2)
+    hole_mm = hole.diameter_mm if hole.state == "present" else None
+    calibration, record = mcal.resolve(details["source"], enabled=measurement_calibration, path=calibration_file)
+    hole_record = hole.to_dict()
+    if calibration is not None:
+        if fit is None or orientation != "upright":
+            record = mcal.not_applied(
+                "nothing corrected: the bias was fitted on upright parts (any turn) and this capture has no upright "
+                "measurement", details["source"])
+        else:
+            bias = calibration.bias_mm
+            record["uncorrected"] = {"height_mm": height_mm, "width_mm": width_mm,
+                                     "hole_diameter_mm": hole_mm}
+            record["corrections"] = {"height_mm": bias["height_mm"], "width_mm": bias["width_mm"]}
+            height_mm = round(height_mm - bias["height_mm"], 2)
+            width_mm = round(width_mm - bias["width_mm"], 2)
+            # the part-scene adapter reads the solid's size: corrected the same way
+            solid = details["solid"]
+            solid["height_mm"] = round(solid["height_mm"] - bias["height_mm"], 2)
+            solid["footprint_mm"] = [round(v - bias["width_mm"], 2) for v in solid["footprint_mm"]]
+            if hole_mm is not None:
+                record["corrections"]["hole_diameter_mm"] = bias["hole_diameter_mm"]
+                hole_mm = round(hole_mm - bias["hole_diameter_mm"], 2)
+                hole_record["diameter_mm"] = hole_mm
+    details["measurement_calibration"] = record
+    details.update(shape_reason=why, hole=hole_record, colour=None if colour is None else colour.to_dict(),
                    flag_reasons={k: v for k, v in reasons.items() if v})
-
-    def length(value_m, bound_mm):
-        return c.Measurement(round(value_m * 1000, 2), bound_mm)
 
     observation = c.Observation(
         kind=kind,
-        height_mm=None if fit is None else length(fit.height_m, bounds["height_mm"]),
-        width_mm=None if fit is None else length(width_m(fit), bounds["width_mm"]),
-        hole=c.Hole(hole.state, c.Measurement(hole.diameter_mm, hole.bound_mm) if hole.state == "present" else None),
+        height_mm=None if fit is None else c.Measurement(height_mm, bounds["height_mm"]),
+        width_mm=None if fit is None else c.Measurement(width_mm, bounds["width_mm"]),
+        hole=c.Hole(hole.state, c.Measurement(hole_mm, hole.bound_mm) if hole.state == "present" else None),
         orientation=orientation,
         sufficiency=c.Sufficiency(**{name: bool(reasons[name]) for name in c.SUFFICIENCY_FLAGS}),
         bundle=c.Bundle(bundle_path or part.name, part.sha256),

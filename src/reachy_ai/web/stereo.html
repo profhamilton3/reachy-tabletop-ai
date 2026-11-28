@@ -856,6 +856,7 @@
         `height: ${size(o.height_mm)} · width: ${size(o.width_mm)}`,
         `top-face hole: ${o.hole.state}${o.hole.diameter_mm ? ' · diameter ' + size(o.hole.diameter_mm) : ''}`,
         o.colour ? `colour: ${o.colour.name} (confidence ${o.colour.confidence}, ${o.colour.reliable ? 'reliable' : 'NOT reliable'})` : 'colour: not measured',
+        (mc => mc ? (mc.applied ? `measurement calibration ${mc.version} (${mc.source}, provisional) applied: ${Object.entries(mc.corrections).map(([k, v]) => `${k} -${v}`).join(', ')}` : `measurement calibration NOT applied: ${mc.note}${mc.error ? ' (' + mc.error + ')' : ''}`) : 'measurement calibration: not recorded')(d.measurement_calibration),
         `sufficiency: ${flags.length ? flags.join(', ') : 'no flag raised'}`,
         ...Object.entries(d.flag_reasons || {}).map(([k, v]) => `  ${k}: ${v.join('; ')}`),
         partState.analysis.note].join('\n');

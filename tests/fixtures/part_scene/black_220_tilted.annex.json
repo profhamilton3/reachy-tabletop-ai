@@ -3,11 +3,20 @@
     {
       "board_position_mm": null,
       "measured_at": "IN",
+      "measurement_calibration": {
+        "applied": false,
+        "corrections": {},
+        "file": null,
+        "note": "nothing corrected: the bias was fitted on upright parts (any turn) and this capture has no upright measurement",
+        "sha256": null,
+        "source": "sim",
+        "version": null
+      },
       "object_index": null,
       "observation": {
         "bundle": {
           "path": "part-presentation.zip",
-          "sha256": "a4e04f056c30ac5f743cc5f7497583a64845338fe47ece42572cc583854c3e58"
+          "sha256": "0bbd0e9c76a330b14dd6ceb388713bc02e9dcc0379346af085a58fdf8b9af702"
         },
         "colour": {
           "confidence": 1.0,
@@ -36,8 +45,8 @@
         },
         "width_mm": null
       },
-      "part_bundle_sha256": "a4e04f056c30ac5f743cc5f7497583a64845338fe47ece42572cc583854c3e58",
-      "reference_bundle_sha256": "f11ea8c886490232fad9889e290d007fdf2834b438eb781109bbee479af69a19"
+      "part_bundle_sha256": "0bbd0e9c76a330b14dd6ceb388713bc02e9dcc0379346af085a58fdf8b9af702",
+      "reference_bundle_sha256": "5d8144f1b37f60549eb4e8d291e6572723f9700cd0065ae7d966af81b7f2e138"
     }
   ],
   "scene_id": "0123456789abcdef0123456789abcdef",

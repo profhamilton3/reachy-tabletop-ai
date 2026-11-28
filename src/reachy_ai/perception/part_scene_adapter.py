@@ -23,7 +23,9 @@ How the numbers map (no detector, no stereo matching):
     score.
   - centre_m: the fitted solid's centre (its board-frame x, y and half its height), through the board pose into the
     torso frame. surface_point_m: the centre of its top face, the surface the cameras see.
-  - size_m: measured: (footprint longer, footprint shorter, height) of the fitted solid.
+  - size_m: measured: (footprint longer, footprint shorter, height) of the fitted solid. For a sim part these are the
+    CALIBRATED sizes (analyse() corrects details["solid"] with the same biases as the observation's height and width),
+    so the scene and the observation agree; the annex's `measurement_calibration` says what was done.
   - bounds_m: PROVISIONAL (perceived-scene section 1.6: no bounds row exists for this pipeline, so they may only
     refuse, never permit). Per torso axis: the board pose's own bound plus the part's in-board half-widths turned
     into torso axes; in the board frame those are the width bound across (the outline's edge bounds the centre as it
@@ -78,12 +80,16 @@ class PartRecord:
     measured_at: str | None                # the zoom level the sizes come from
     part_bundle_sha256: str
     reference_bundle_sha256: str
+    #: details["measurement_calibration"] of the analysis: whether the sim bias was applied, the file, its SHA-256 and
+    #: the corrections (the Observation has no field for it)
+    measurement_calibration: dict | None = None
 
     def to_dict(self) -> dict:
         return {"object_index": self.object_index, "observation": self.observation.to_dict(),
                 "board_position_mm": None if self.board_position_mm is None else list(self.board_position_mm),
                 "measured_at": self.measured_at, "part_bundle_sha256": self.part_bundle_sha256,
-                "reference_bundle_sha256": self.reference_bundle_sha256}
+                "reference_bundle_sha256": self.reference_bundle_sha256,
+                "measurement_calibration": self.measurement_calibration}
 
 
 @dataclass(frozen=True)
@@ -309,6 +315,6 @@ def build_part_scene(part, reference, sweep: builder.HeadSweepFit, sweep_rig: sc
     except sc.SceneContractError as exc:
         raise PartSceneRefused(f"the scene is not valid: {exc}") from exc
     record = PartRecord(record_index, observation, position, level, part_run.sha256,
-                        details["reference_bundle"]["sha256"])
+                        details["reference_bundle"]["sha256"], details.get("measurement_calibration"))
     bound = None if sweep.yaw_bound_deg is None or not math.isfinite(sweep.yaw_bound_deg) else sweep.yaw_bound_deg
     return PartScene(scene, (record,), sweep.sources if board.source == "head_sweep_fit" else (), bound)
