@@ -55,6 +55,8 @@ from reachy_ai.perception import scene_contract as sc
 from reachy_ai.reasoner import contract as c
 
 ANNEX_SCHEMA_VERSION = "part_scene.v1"
+#: the sim scene the part fixtures and the viewer's rig are modelled by (scene_builder.SIZE_TABLE has its sizes)
+DEFAULT_RIG_LAYOUT_ID = "FWDCenterLabSivaPool"
 METHOD_SHA256 = hashlib.sha256(pp.METHOD.encode("ascii")).hexdigest()
 KINDS = {"block": "cube", "cylinder": "cylinder"}
 LABELS = ("cube", "cylinder")
@@ -155,6 +157,29 @@ def part_rig(capture: dict, level: str, sweep_rig: sc.RigIdentity, rig_epoch: in
     try:
         return replace(sweep_rig, zoom_level=level, calibration_id=calibration, intrinsics_sha256=calibration,
                        rig_epoch=rig_epoch)
+    except sc.SceneContractError as exc:
+        raise PartSceneRefused(str(exc)) from exc
+
+
+def sweep_rig(data, *, rig_layout_id: str = DEFAULT_RIG_LAYOUT_ID, mount_id: str = builder.DEFAULT_MOUNT_ID,
+              rig_epoch: int = 0, scene_name: str | None = None, scene_sha256: str | None = None,
+              scene_revision: str | None = None) -> sc.RigIdentity:
+    """The rig a head-sweep bundle (bytes) was taken under. A bundle records its source and calibration id but not
+    the measured scene, the mount or the rig epoch: the caller says. Its zoom is the first read-back in the bundle
+    (the part's own zoom replaces it in `part_rig`)."""
+    capture, _ = _capture_files(data, "head sweep")
+    if capture.get("kind") != "head":
+        raise PartSceneRefused(f"the bundle is a {capture.get('kind')!r} capture, not a head sweep")
+    if capture.get("source") != "sim":
+        raise PartSceneRefused(f"a {capture.get('source')!r} head sweep: part scenes are sim only")
+    calibration = capture.get("calibration_id")
+    if not isinstance(calibration, str) or not calibration:
+        raise PartSceneRefused("the head sweep records no calibration_id")
+    zoom = next((e["zoom_level"] for s in capture.get("steps", []) for e in s.get("captures", [])
+                 if e.get("zoom_level") in sc.ZOOM_LEVELS), "OUT")
+    try:
+        return sc.RigIdentity(sc.IDENTITY_VERSION, "sim", rig_layout_id, mount_id, calibration, zoom, calibration,
+                              rig_epoch, scene_name, scene_sha256, scene_revision)
     except sc.SceneContractError as exc:
         raise PartSceneRefused(str(exc)) from exc
 

@@ -290,6 +290,9 @@ exactly at the end. Head and lens commands only, through the same confirm ticks 
    touching anything.
 5. Head to neutral, then *Restore zoom*.
 6. *Analyze part* (viewer), or *Download capture bundle* and run it offline.
+7. Optional, sim only (#101): to put the part in the scene memory, run the **Head sweep** procedure once per session
+   and press *Keep this run as the head sweep* before starting another run, then tick *Confirm* and press *Add to scene
+   memory* after the analysis. Offline: `scripts/part_scene.py`. See `docs/PART_PERCEPTION.md`.
 
 About 3 minutes per part. **The focus is swept once per zoom per session, then locked** (owner decision,
 2026-11-28; v1 swept at every zoom of every part, about two minutes each on the robot):

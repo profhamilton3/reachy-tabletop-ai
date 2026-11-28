@@ -175,6 +175,13 @@
         <p class="subtle" id="part-status" role="status" aria-live="polite"></p>
         <pre id="part-result" hidden></pre>
       </fieldset>
+      <fieldset id="scene-box" hidden>
+        <legend>SCENE MEMORY (#101) · sim only; a prior, never a motion input</legend>
+        <div class="actions"><button id="sweep-keep" hidden>Keep this run as the head sweep</button>
+          <label id="scene-confirm-label" hidden><input type="checkbox" id="scene-confirm"> Confirm: write this part to the scene memory</label>
+          <button id="scene-add" hidden>Add to scene memory</button></div>
+        <p class="subtle" id="scene-status" role="status" aria-live="polite"></p>
+      </fieldset>
       <ul id="capture-steps"></ul>
       <div class="actions"><button id="run-download">Download capture bundle</button>
         <button id="run-discard">Discard run</button></div>
@@ -825,10 +832,13 @@
   }
   const partNote = text => { $('part-status').textContent = text || ''; };
   function renderPart() {
-    const isPart = runState?.procedure.kind === 'part';
+    const isPart = runState?.procedure.kind === 'part', isHead = runState?.procedure.kind === 'head';
     $('part-box').hidden = !isPart;
-    if (!isPart) return;
+    $('scene-box').hidden = !(isPart || isHead);
+    if (!isPart && !isHead) return;
     if (!partState) { loadPart(); return; }
+    renderScene(isPart, isHead);
+    if (!isPart) return;
     const truth = runState.ground_truth, empty = $('part-design').value === 'empty';
     for (const id of ['part-orientation', 'part-top', 'part-label']) $(id).disabled = empty || runState.pairs > 0;
     for (const id of ['part-design', 'part-spot', 'part-instance', 'part-note', 'part-record']) $(id).disabled = runState.pairs > 0 || partBusy;
@@ -852,6 +862,21 @@
     }
     if (!partBusy) partNote(lines.join(' '));
   }
+  function renderScene(isPart, isHead) {
+    const sweep = partState.head_sweep, memory = partState.scene_memory || {}, scene = memory.scene;
+    $('sweep-keep').hidden = !isHead;
+    $('sweep-keep').disabled = partBusy || !runState.pairs;
+    $('scene-confirm-label').hidden = $('scene-add').hidden = !isPart;
+    $('scene-add').disabled = partBusy || !partState.analysis || !$('scene-confirm').checked || !!scene;
+    $('scene-status').textContent = [
+      sweep ? `Head sweep held: ${sweep.name} (${sweep.poses} pose(s), board ${sweep.source}).` : 'No head sweep kept: run the Head sweep procedure and keep it before adding a part.',
+      scene ? `In the scene memory as ${scene.scene_id}${scene.cell ? ' (' + scene.cell + ')' : ''}; ${scene.sightings} sighting(s). A decision on this analysis records the scene id.` : (memory.note || '')].join(' ');
+  }
+  $('scene-confirm').onchange = () => renderPart();
+  $('sweep-keep').onclick = () => partRun(async () => { partState = await partApi('part/head-sweep', 'POST'); }, 'Fitting the board pose…');
+  $('scene-add').onclick = () => partRun(async () => {
+    partState = await partApi('part/scene', 'POST', {confirm: $('scene-confirm').checked}); $('scene-confirm').checked = false;
+  }, 'Adding to the scene memory…');
   let partLoading = false;
   async function loadPart() {
     if (partLoading) return;
@@ -871,7 +896,7 @@
     let failed = null;
     try { await work(); } catch (error) { failed = error.message; }
     partBusy = false; renderRun();
-    if (failed) partNote(failed);
+    if (failed) { partNote(failed); $('scene-status').textContent = failed; }
   }
   $('part-design').onchange = () => renderPart();
   $('part-record').onclick = () => partRun(async () => {
