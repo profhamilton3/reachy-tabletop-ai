@@ -128,7 +128,7 @@ def test_one_object_per_part_with_its_cell_kind_size_provenance_and_rig(built, s
     assert obj.source.neck_deg == tuple(case_of("black_221")["neck_deg"][n] for n in
                                         ("neck_roll", "neck_pitch", "neck_yaw"))
     assert (scene.rig.zoom_level, scene.rig.rig_epoch, scene.rig.rig_layout_id) == ("IN", 0, "FWDCenterLabSivaPool")
-    assert scene.board == sweep.pose and scene.pipeline.depth_method == "silhouette-solid-fit.v1"
+    assert scene.board == sweep.pose and scene.pipeline.depth_method == psa.pp.METHOD
     assert any("annex" in w for w in scene.warnings)
 
 

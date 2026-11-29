@@ -83,13 +83,16 @@ class PartRecord:
     #: details["measurement_calibration"] of the analysis: whether the sim bias was applied, the file, its SHA-256 and
     #: the corrections (the Observation has no field for it)
     measurement_calibration: dict | None = None
+    #: details["bounds"]["height_width"]: how the height and width bounds are tied (the robust fit, #84); the
+    #: Observation has one bound per size and no field for it
+    height_width: dict | None = None
 
     def to_dict(self) -> dict:
         return {"object_index": self.object_index, "observation": self.observation.to_dict(),
                 "board_position_mm": None if self.board_position_mm is None else list(self.board_position_mm),
                 "measured_at": self.measured_at, "part_bundle_sha256": self.part_bundle_sha256,
                 "reference_bundle_sha256": self.reference_bundle_sha256,
-                "measurement_calibration": self.measurement_calibration}
+                "measurement_calibration": self.measurement_calibration, "height_width": self.height_width}
 
 
 @dataclass(frozen=True)
@@ -315,6 +318,7 @@ def build_part_scene(part, reference, sweep: builder.HeadSweepFit, sweep_rig: sc
     except sc.SceneContractError as exc:
         raise PartSceneRefused(f"the scene is not valid: {exc}") from exc
     record = PartRecord(record_index, observation, position, level, part_run.sha256,
-                        details["reference_bundle"]["sha256"], details.get("measurement_calibration"))
+                        details["reference_bundle"]["sha256"], details.get("measurement_calibration"),
+                        (details.get("bounds") or {}).get("height_width"))
     bound = None if sweep.yaw_bound_deg is None or not math.isfinite(sweep.yaw_bound_deg) else sweep.yaw_bound_deg
     return PartScene(scene, (record,), sweep.sources if board.source == "head_sweep_fit" else (), bound)

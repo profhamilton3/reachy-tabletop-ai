@@ -423,8 +423,15 @@ def model_points(model: str, p) -> np.ndarray:
 
 
 def hull(pose: BoardPoseEye, model: str, params) -> np.ndarray:
-    projected = pose.project(model_points(model, params)).astype(np.float32)
-    return cv2.convexHull(projected).reshape(-1, 2)
+    """The solid's silhouette in this eye: the convex hull of its projected points, in full (float64) precision.
+
+    OpenCV's hull needs float32 input, so only the choice of vertices is made in float32; the vertices themselves are
+    the float64 projections. Until 2026-11-28 (#84) the hull's vertices were the float32 ones: the outline distances
+    then moved in steps of about 2e-5 px, as large as the fit's finite-difference steps, so its Jacobian was noise and
+    the solver stopped short along the height-width trade-off (black_221: 65.4 mm where the cost's minimum is 67.7;
+    under +-1 grey-level noise the height moved by SD 1.2 mm, with jumps to 70.6)."""
+    projected = pose.project(model_points(model, params))
+    return projected[cv2.convexHull(projected.astype(np.float32), returnPoints=False).ravel()]
 
 
 def _distances(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
@@ -456,6 +463,11 @@ class SolidFit:
     rms_px: float             # robust RMS of the outline distances
     cost: float               # mean soft-L1 cost per outline point (for comparing models)
     iou: float                # the worst view's overlap of the fitted silhouette with the observed one
+    #: the parameters' joint covariance (metres, radians; MODELS order), so that a derived size's uncertainty and
+    #: its correlation with the height carry the trade-off between them
+    covariance: np.ndarray = field(repr=False, default=None)
+    #: the height scan's record (upright solids, a fresh fit): range searched, how far it moved the multi-start
+    search: dict = field(default_factory=dict)
 
     @property
     def height_m(self) -> float:
@@ -528,8 +540,43 @@ def iou(pose: BoardPoseEye, model: str, params, silhouette: Silhouette) -> float
     return float((rendered & observed).sum() / union) if union else 0.0
 
 
+#: The solids whose height trades against their footprint (from above, a wider, shorter solid explains nearly the same
+#: outline): a fresh fit of these also scans the height over this range, so it cannot stop in a side minimum.
+UPRIGHT_MODELS = ("box", "cylinder")
+SCAN_HALF_M = 0.016
+SCAN_STEP_M = 0.002
+SCAN_EVALUATIONS = 40
+
+
+def _scan_height(model: str, views, x: np.ndarray, low, high, step) -> list:
+    """[(cost, params)] along the height: at each height on a SCAN_STEP_M grid within SCAN_HALF_M of x's, the other
+    parameters solved, each starting from its neighbour's solution (so the scan follows the trade-off's valley)."""
+    k = MODELS[model].index("h")
+    lo, hi, sc = np.delete(low, k), np.delete(high, k), np.delete(step, k)
+    out = []
+    for direction in (1, -1):
+        p = np.delete(x, k)
+        for i in range(0 if direction > 0 else 1, int(round(SCAN_HALF_M / SCAN_STEP_M)) + 1):
+            h = float(x[k] + direction * i * SCAN_STEP_M)
+            if not low[k] <= h <= high[k]:
+                break
+            r = least_squares(lambda q, h=h: _residuals(np.insert(q, k, h), model, views), np.clip(p, lo, hi),
+                              loss="soft_l1", f_scale=F_SCALE_PX, bounds=(lo, hi), x_scale=sc,
+                              max_nfev=SCAN_EVALUATIONS, diff_step=1e-6)
+            p = r.x
+            out.append((float(r.cost), np.insert(r.x, k, h)))
+    return out
+
+
 def fit_solid(model: str, views, start: dict | None = None) -> SolidFit:
     """The solid of kind `model` whose silhouette best matches every view's outline (soft-L1 least squares).
+
+    ONE solid for every view: both eyes and both captures share its parameters, each eye seeing it through its own
+    board pose, and it stands on the board with its top face parallel to the board plane at its height (nothing per
+    eye is free). A fresh fit is a multi-start (_seeds), and for the upright solids also a scan along the height
+    (_scan_height): the global minimum over that range is refined, so the fit cannot settle in a side minimum of the
+    height-width trade-off. Nothing pulls toward any size: no prior and no nominal (spec) sizes.
+
     With `start` (a fit's params) the search begins there only: for refits that measure how much a fit moves."""
     low, high = _bounds(model)
     step = np.array([0.01 if n != "yaw" else 0.3 for n in MODELS[model]])
@@ -539,11 +586,24 @@ def fit_solid(model: str, views, start: dict | None = None) -> SolidFit:
         return least_squares(_residuals, seed, args=(model, views), loss="soft_l1", f_scale=F_SCALE_PX,
                              bounds=(low, high), x_scale=step, max_nfev=evaluations, diff_step=1e-6)
 
+    search = {}
     if start is not None:
         best = solve([start[n] for n in MODELS[model]], 200)
     else:
         trials = sorted((solve(seed, 12) for seed in _seeds(model, views)), key=lambda r: r.cost)[:4]
         best = min((solve(t.x, 200) for t in trials), key=lambda r: r.cost)
+        if model in UPRIGHT_MODELS:
+            k = MODELS[model].index("h")
+            multi_start_h = float(best.x[k])
+            scanned = _scan_height(model, views, best.x, low, high, step)
+            cost, x = min(scanned, key=lambda s: s[0])
+            if cost < best.cost:
+                refined = solve(x, 200)
+                if refined.cost < best.cost:
+                    best = refined
+            heights = [float(s[1][k]) for s in scanned]
+            search = {"scanned_h_m": [min(heights), max(heights)], "step_m": SCAN_STEP_M,
+                      "multi_start_h_m": multi_start_h, "moved_m": float(best.x[k]) - multi_start_h}
     squared = (best.fun / F_SCALE_PX) ** 2
     cost = float(np.mean(2 * (np.sqrt(1 + squared) - 1)) * F_SCALE_PX ** 2 / 2)
     inlier = np.abs(best.fun) < 3 * F_SCALE_PX
@@ -554,7 +614,7 @@ def fit_solid(model: str, views, start: dict | None = None) -> SolidFit:
     sigma = {name: float(math.sqrt(max(covariance[i, i], 0.0))) for i, name in enumerate(MODELS[model])}
     params = {name: float(v) for name, v in zip(MODELS[model], best.x)}
     worst = min(iou(v.pose, model, best.x, v.silhouette) for v in views)
-    return SolidFit(model, params, sigma, rms, cost, worst)
+    return SolidFit(model, params, sigma, rms, cost, worst, covariance, search)
 
 
 def fit_all(views) -> dict:

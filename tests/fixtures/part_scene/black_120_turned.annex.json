@@ -2,26 +2,31 @@
   "parts": [
     {
       "board_position_mm": [
-        0.12,
-        -0.01
+        -0.01,
+        -0.0
       ],
+      "height_width": {
+        "correlation": -0.839,
+        "width_2sigma_given_height_mm": 0.02,
+        "width_per_height_mm": -0.211
+      },
       "measured_at": "IN",
       "measurement_calibration": {
         "applied": true,
         "corrections": {
-          "height_mm": -1.971,
-          "width_mm": 0.23
+          "height_mm": -1.882,
+          "width_mm": 0.202
         },
-        "file": "config/perception/measurement_calibration_sim_v1.yaml",
+        "file": "config/perception/measurement_calibration_sim_v2.yaml",
         "note": "provisional, fitted on development sim cases; each measured value is reduced by its bias; the bounds are unchanged",
-        "sha256": "313574746da45c7177d9af6777d784ae30d18f8c4a04c4b52bbe56a2d7278c91",
+        "sha256": "1901ffe7c1c09333c2ad2cd354d72cfd32aad40edfb121d44b741a44623338bb",
         "source": "sim",
         "uncorrected": {
-          "height_mm": 67.72,
+          "height_mm": 68.19,
           "hole_diameter_mm": null,
-          "width_mm": 49.34
+          "width_mm": 49.24
         },
-        "version": "sim_v1"
+        "version": "sim_v2"
       },
       "object_index": 0,
       "observation": {
@@ -40,8 +45,8 @@
           "reliable": true
         },
         "height_mm": {
-          "bound": 4.14,
-          "value": 69.69
+          "bound": 4.7,
+          "value": 70.07
         },
         "hole": {
           "diameter_mm": null,
@@ -58,8 +63,8 @@
           "stale": false
         },
         "width_mm": {
-          "bound": 2.22,
-          "value": 49.11
+          "bound": 2.11,
+          "value": 49.04
         }
       },
       "part_bundle_sha256": "c4de9ee1d464cb14417f3465a9ff1c1ceacac16f50846d2d44fe84b79e1c091b",

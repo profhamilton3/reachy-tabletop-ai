@@ -29,6 +29,7 @@ are provisional: nothing here has been measured on the robot.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -46,7 +47,10 @@ from reachy_ai.perception import part_colour, part_hole
 from reachy_ai.perception import part_geometry as pg
 from reachy_ai.reasoner import contract as c
 
-METHOD = "silhouette-solid-fit.v1"
+#: v2 (2026-11-28, #84): the robust solid fit (part_geometry.fit_solid: full-precision silhouettes, a height scan
+#: after the multi-start, the joint covariance); v1 was the same model with the solver stopping short along the
+#: height-width trade-off.
+METHOD = "silhouette-solid-fit.v2"
 LEVELS = ("IN", "OUT")                 # in order of preference for measuring
 NECK_JOINTS = ("neck_roll", "neck_pitch", "neck_yaw")
 
@@ -321,17 +325,47 @@ def _bounds(fit, part: Run, reference: Run, views: LevelViews) -> dict:
         values = [measure(f) for f in fits]
         return (max(values) - min(values)) / 2 * 1000 if len(values) > 1 else 0.0
 
+    coupling = height_width_coupling(fit)
     heights = {"floor": HEIGHT_BOUND_FLOOR_MM, "edge": spread(edge, lambda f: f.height_m),
-               "captures": spread(per_capture, lambda f: f.height_m),
-               "fit_2sigma": 2000 * fit.sigma["d" if fit.model == "lying_cylinder" else "h"]}
-    footprint_sigma = max(fit.sigma.get(n, 0.0) for n in ("a", "b", "d") if n in fit.sigma)
+               "captures": spread(per_capture, lambda f: f.height_m), "fit_2sigma": coupling.pop("height_2sigma_mm")}
     widths = {"floor": WIDTH_BOUND_FLOOR_MM, "edge": spread(edge, width_m),
-              "captures": spread(per_capture, width_m), "fit_2sigma": 2000 * footprint_sigma}
+              "captures": spread(per_capture, width_m), "fit_2sigma": coupling.pop("width_2sigma_mm")}
     centres = np.array([[f.params["x"], f.params["y"]] for f in per_capture])
     moved_m = float(np.linalg.norm(centres - centres.mean(axis=0), axis=1).max() * 2) if len(centres) > 1 else 0.0
     return {"height_mm": round(sum(heights.values()), 2), "width_mm": round(sum(widths.values()), 2),
             "height_parts_mm": {k: round(v, 2) for k, v in heights.items()},
-            "width_parts_mm": {k: round(v, 2) for k, v in widths.items()}, "moved_between_captures_m": moved_m}
+            "width_parts_mm": {k: round(v, 2) for k, v in widths.items()}, "moved_between_captures_m": moved_m,
+            "height_width": coupling}
+
+
+def _gradient(fit, measure) -> np.ndarray:
+    """d measure / d parameter, in pg.MODELS order, of a SolidFit's derived size (central differences)."""
+    out = []
+    for name in pg.MODELS[fit.model]:
+        e = 1e-7
+        up = dataclasses.replace(fit, params={**fit.params, name: fit.params[name] + e})
+        down = dataclasses.replace(fit, params={**fit.params, name: fit.params[name] - e})
+        out.append((measure(up) - measure(down)) / (2 * e))
+    return np.array(out)
+
+
+def height_width_coupling(fit) -> dict:
+    """The fit's 2-sigma terms for the height and the width, from the parameters' JOINT covariance, and how the two
+    are tied: from above, a wider, shorter solid explains nearly the same outline (#84), so their errors are not
+    independent. The contract's Observation has one bound per size and no joint field, so the tie travels here
+    (details["bounds"]["height_width"], and the part-scene annex): `correlation`, `width_per_height_mm` (how far
+    the width moves per mm of height along the trade-off) and `width_2sigma_given_height_mm` (the width's fit term
+    if the height were known). The width's own fit term is the full (marginal) one, so it already includes the share
+    that comes from the height's uncertainty."""
+    g_h, g_w = _gradient(fit, lambda f: f.height_m), _gradient(fit, width_m)
+    covariance = fit.covariance if fit.covariance is not None else np.diag(
+        [fit.sigma[n] ** 2 for n in pg.MODELS[fit.model]])
+    var_h, var_w, cov = float(g_h @ covariance @ g_h), float(g_w @ covariance @ g_w), float(g_h @ covariance @ g_w)
+    rho = cov / math.sqrt(var_h * var_w) if var_h > 0 and var_w > 0 else 0.0
+    rho = max(-1.0, min(1.0, rho))
+    return {"height_2sigma_mm": 2000 * math.sqrt(max(var_h, 0.0)), "width_2sigma_mm": 2000 * math.sqrt(max(var_w, 0.0)),
+            "correlation": round(rho, 3), "width_per_height_mm": round(cov / var_h, 3) if var_h > 0 else 0.0,
+            "width_2sigma_given_height_mm": round(2000 * math.sqrt(max(var_w, 0.0) * (1 - rho ** 2)), 3)}
 
 
 def top_face(fit) -> part_hole.TopFace:
@@ -560,7 +594,8 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
     height_mm = None if fit is None else round(fit.height_m * 1000, 2)
     width_mm = None if fit is None else round(width_m(fit) * 1000, 2)
     hole_mm = hole.diameter_mm if hole.state == "present" else None
-    calibration, record = mcal.resolve(details["source"], enabled=measurement_calibration, path=calibration_file)
+    calibration, record = mcal.resolve(details["source"], enabled=measurement_calibration, path=calibration_file,
+                                     method=METHOD)
     hole_record = hole.to_dict()
     if calibration is not None:
         if fit is None or orientation != "upright":
