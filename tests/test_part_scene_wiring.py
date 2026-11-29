@@ -1,5 +1,6 @@
 """#101, #85: the part-scene adapter wired in: scripts/part_scene.py, the viewer's "Add to scene memory" and the part
 scene in the decision panel. Offline: sim renders (tests/fixtures), no simulator, no robot."""
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -97,7 +98,7 @@ def test_the_cli_refuses_with_status_2_and_writes_nothing(files, tmp_path, capsy
 def sim_viewer(tmp_path, monkeypatch):
     monkeypatch.setattr("reachy_ai.stereo_app.DECISION_STORE_PATH", str(tmp_path / "decisions" / "decisions.sqlite"))
     monkeypatch.setattr("reachy_ai.stereo_app.SCENE_MEMORY_PATH", str(tmp_path / "memory" / "scene_memory.sqlite"))
-    return viewer(source="sim", level="ZERO"), tmp_path
+    return viewer(source="sim", level="ZERO", sim_scene="FWDCenterLabSivaPool"), tmp_path
 
 
 def analyse_part(client, service, name="black_221"):
@@ -202,7 +203,60 @@ def test_the_current_head_sweep_run_can_be_kept(sim_viewer, sweep_bytes):
         assert client.delete("/api/stereo/part/head-sweep").json()["head_sweep"] is None
 
 
-def test_scene_memory_is_sim_only(tmp_path, monkeypatch, sweep_bytes):
+def test_a_sim_head_sweep_is_refused_without_a_scene_name(tmp_path, monkeypatch, sweep_bytes):
+    monkeypatch.setattr("reachy_ai.stereo_app.SCENE_MEMORY_PATH", str(tmp_path / "m.sqlite"))
+    monkeypatch.setattr("reachy_ai.stereo_app.DECISION_STORE_PATH", str(tmp_path / "d.sqlite"))
+    service, http = viewer(source="sim", level="ZERO")
+    with http as client:
+        refused = client.put("/api/stereo/part/head-sweep", content=sweep_bytes)
+        assert refused.status_code == 409 and "--sim-scene" in refused.json()["detail"]
+        assert client.get("/api/stereo/part").json()["head_sweep"] is None
+
+
+def test_the_kept_sweep_names_its_sim_scene_and_the_rig_carries_it(sim_viewer, sweep_bytes):
+    (service, http), tmp_path = sim_viewer
+    with http as client:
+        kept = client.put("/api/stereo/part/head-sweep", content=sweep_bytes)
+        assert kept.status_code == 200
+        named = kept.json()["head_sweep"]["sim_scene"]
+        assert named["name"] == "FWDCenterLabSivaPool" and named["from"] == "operator (--sim-scene)"
+        assert named["sha256"] is None and "reachy-1-2-sim#232" in named["note"]
+
+
+def test_a_part_scene_remembered_in_one_sim_scene_is_inactive_in_another(sim_viewer, sweep_bytes):
+    """#85/#13: an entry from FWDCenterLabSivaPool goes inactive when the rig is FWDCenterLabSivaPoolBlack."""
+    (service, http), tmp_path = sim_viewer
+    memory_path = tmp_path / "memory" / "scene_memory.sqlite"
+    with http as client:
+        analyse_part(client, service)
+        assert client.put("/api/stereo/part/head-sweep", content=sweep_bytes).status_code == 200
+        added = client.post("/api/stereo/part/scene", json={"confirm": True})
+        assert added.status_code == 200, added.json()
+        assert added.json()["scene_memory"]["scene"]["sightings"] == 1
+        rig = http.app.state.part_scene_latest()[0].scene.rig
+    assert (rig.scene_name, rig.scene_sha256) == ("FWDCenterLabSivaPool", None)
+    with SceneMemoryStore.open(memory_path, rig) as same:
+        assert len(same.sightings()) == 1 and same.inactive() == []
+    black = dataclasses.replace(rig, scene_name="FWDCenterLabSivaPoolBlack")
+    with SceneMemoryStore.open(memory_path, black) as other:
+        assert other.sightings() == [] and other.board_pose() is None
+        assert other.inactive() and {e.inactive for e in other.inactive()} == {"inactive: rig mismatch (scene_name)"}
+
+
+def test_the_viewer_refuses_a_sweep_when_the_camera_service_names_another_scene(tmp_path, monkeypatch, sweep_bytes):
+    monkeypatch.setattr("reachy_ai.stereo_app.SCENE_MEMORY_PATH", str(tmp_path / "m.sqlite"))
+    monkeypatch.setattr("reachy_ai.stereo_app.DECISION_STORE_PATH", str(tmp_path / "d.sqlite"))
+    read = []
+    monkeypatch.setattr("reachy_ai.perception.part_viewer.sim_scene.read_scene_name",
+                        lambda url, timeout_s=2.0: read.append(url) or "FWDCenterLabSivaPoolBlack")
+    service, http = viewer(source="sim", level="ZERO", sim_scene="FWDCenterLabSivaPool",
+                           sim_panel_url="http://camera.invalid:8080")
+    with http as client:
+        refused = client.put("/api/stereo/part/head-sweep", content=sweep_bytes)
+    assert refused.status_code == 409 and "FWDCenterLabSivaPoolBlack" in refused.json()["detail"]
+    assert read == ["http://camera.invalid:8080"]
+    assert not (tmp_path / "m.sqlite").exists()
+
     monkeypatch.setattr("reachy_ai.stereo_app.SCENE_MEMORY_PATH", str(tmp_path / "m.sqlite"))
     monkeypatch.setattr("reachy_ai.stereo_app.DECISION_STORE_PATH", str(tmp_path / "d.sqlite"))
     service, http = viewer(source="robot")

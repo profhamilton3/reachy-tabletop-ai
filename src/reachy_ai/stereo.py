@@ -75,6 +75,8 @@ class StereoSettings:
     head_motion: bool = False    # False: a head move is only logged; True still needs REACHY_ENABLE_MOTION
     gripper_motion: bool = False  # False: a gripper move is only logged; True still needs REACHY_ENABLE_MOTION
     t3_history_dir: str = "outputs/t3_history"  # T3-Analysis appends one JSON line per confirmed board here
+    sim_scene: str | None = None      # sim: the scene the operator selected (the simulator was launched with)
+    sim_panel_url: str | None = None  # sim: the camera service, read for its scene name (GET /scene) when given
 
     def __post_init__(self):
         if self.source not in ("sim", "robot") or not self.robot_host:
@@ -87,6 +89,8 @@ class StereoSettings:
             raise ValueError("The clock offset limit must be above 0 and at most 600 seconds")
         if not 0 < self.stale_seconds < self.restart_seconds or self.max_pair_skew_ms <= 0:
             raise ValueError("Require positive skew and 0 < stale interval < restart interval")
+        if self.source == "robot" and (self.sim_scene or self.sim_panel_url):
+            raise ValueError("--sim-scene and --sim-panel-url are for the simulator only")
 
 
 def _utc_ns(unix_ns: int) -> str:
@@ -1038,6 +1042,12 @@ def main():
                         help="scene memory file for the part analysis's 'Add to scene memory' (sim only; written "
                              "only on the operator's confirm; default SCENE_MEMORY_PATH or "
                              "outputs/scene_memory/scene_memory.sqlite)")
+    parser.add_argument("--sim-scene", default=os.environ.get("REACHY_SIM_SCENE") or None, metavar="NAME",
+                        help="sim: the scene the simulator was launched with (e.g. FWDCenterLabSivaPool); it goes into "
+                             "the scene memory's rig identity. Default REACHY_SIM_SCENE")
+    parser.add_argument("--sim-panel-url", default=None, metavar="URL",
+                        help="sim: the sim camera service (e.g. http://127.0.0.1:8080), read-only (GET /scene) for the "
+                             "scene's name, checked against --sim-scene (default: not read)")
     parser.add_argument("--stereo-calibration", default=os.environ.get("REACHY_STEREO_CALIBRATION"),
                         help="Physical source's calibration profile (JSON); "
                              "default calibration/reachy12_stereo_2026_08_27.json")
@@ -1052,6 +1062,8 @@ def main():
         head_motion=args.allow_head_motion, gripper_motion=args.allow_gripper_motion,
         focus_settle_s=args.focus_settle, t3_history_dir=args.t3_history_dir,
         max_clock_offset_s=args.max_clock_offset,
+        sim_scene=args.sim_scene if args.source == "sim" else None,
+        sim_panel_url=args.sim_panel_url if args.source == "sim" else None,
     )
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     uvicorn.run(create_app(settings, detector_model=args.detector_model, sim_lens=args.sim_lens,

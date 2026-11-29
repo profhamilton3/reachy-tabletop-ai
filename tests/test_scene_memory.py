@@ -371,6 +371,44 @@ def test_a_scene_name_alone_is_not_a_mismatch(path):
         assert renamed.board_pose() is not None
 
 
+def named(name):
+    """A sim rig known by its scene NAME only: the simulator has no read-only scene hash (reachy-1-2-sim#232)."""
+    return rig(scene_name=name, scene_sha256=None, scene_revision=None)
+
+
+def test_a_memory_entry_from_one_named_scene_goes_inactive_under_another(path):
+    """#85/#13: remembered in FWDCenterLabSivaPool, not served when the rig is FWDCenterLabSivaPoolBlack."""
+    pool, black = named("FWDCenterLabSivaPool"), named("FWDCenterLabSivaPoolBlack")
+    with m.SceneMemoryStore.open(path, pool, create=True) as opened:
+        entry_id = confirm(opened, on=pool, objects=(PART221,))
+        assert opened.board_pose().entry_id == entry_id and opened.sightings()
+    with m.SceneMemoryStore.open(path, black) as other:
+        assert (other.entries(), other.board_pose(), other.sightings()) == ([], None, [])
+        assert [(e.entry_id, e.inactive) for e in other.inactive()] == [
+            (entry_id, "inactive: rig mismatch (scene_name)")]
+        with pytest.raises(m.SceneMemoryError, match=r"another rig: inactive: rig mismatch \(scene_name\)"):
+            add(other, board(nth=9), on=pool)
+    with m.SceneMemoryStore.open(path, pool) as again:  # kept, and served again under its own scene
+        assert again.board_pose().entry_id == entry_id and again.inactive() == []
+
+
+def test_an_entry_with_no_scene_name_is_not_served_to_a_named_scene(path):
+    unnamed = rig(scene_name=None, scene_sha256=None, scene_revision=None)
+    with m.SceneMemoryStore.open(path, unnamed, create=True) as opened:
+        entry_id = confirm(opened, on=unnamed)
+    with m.SceneMemoryStore.open(path, named(LAYOUT)) as current:
+        assert current.board_pose() is None
+        assert [(e.entry_id, e.inactive) for e in current.inactive()] == [
+            (entry_id, "inactive: rig mismatch (scene_name)")]
+
+
+def test_an_unnamed_unhashed_rig_keeps_the_match_key_it_always_had():
+    unnamed = rig(scene_name=None, scene_sha256=None, scene_revision=None)
+    assert m._match_key(unnamed) == m._key(unnamed, sc.MATCH_FIELDS)
+    assert m._match_key(named("A")) != m._match_key(named("B"))
+    assert m._match_key(rig(scene_name="A")) == m._match_key(rig(scene_name="B"))  # hashed: the hash decides
+
+
 def test_an_epoch_ahead_of_the_store_is_refused(path):
     with m.SceneMemoryStore.open(path, rig(), create=True):
         pass

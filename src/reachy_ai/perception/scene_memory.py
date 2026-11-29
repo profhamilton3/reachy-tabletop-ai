@@ -16,6 +16,9 @@ FAILS CLOSED
   record that cannot be read raises SceneMemoryError. It never reads as an empty memory.
 - Entries are served only to a rig equal to theirs in every MATCH_FIELD. The others are kept, and inactive()
   reports each as "inactive: rig mismatch (<field>)" or "inactive: rig moved".
+- A sim scene known by its NAME only (no scene_sha256 on either side: the simulator has no read-only hash yet,
+  reachy-1-2-sim#232) must also match by name, or it is "inactive: rig mismatch (scene_name)". Where both rigs record
+  a hash, the hash decides and a renamed scene alone is not a mismatch.
 - The store owns rig_epoch, one count per physical rig (source, rig_layout_id, mount_id). open() takes the
   caller's rig at that epoch (a lower one is raised to it; a higher one is refused). `store.rig` is the rig to
   build the next scene with, and add_scene() refuses a scene of any other epoch.
@@ -273,13 +276,21 @@ def _key(rig: sc.RigIdentity, fields: tuple[str, ...]) -> str:
     return _canonical({name: getattr(rig, name) for name in fields})
 
 
+def _identity_fields(rig: sc.RigIdentity) -> tuple[str, ...]:
+    """MATCH_FIELDS, and the scene's name when it is the only scene identity (a named scene with no hash). A rig with
+    neither keeps the key it always had."""
+    if rig.scene_sha256 is None and rig.scene_name is not None:
+        return sc.MATCH_FIELDS + ("scene_name",)
+    return sc.MATCH_FIELDS
+
+
 def _match_key(rig: sc.RigIdentity) -> str:
-    return _key(rig, sc.MATCH_FIELDS)
+    return _key(rig, _identity_fields(rig))
 
 
 def _scope_key(rig: sc.RigIdentity) -> str:
     """The rig at any epoch."""
-    return _key(rig, tuple(f for f in sc.MATCH_FIELDS if f != "rig_epoch"))
+    return _key(rig, tuple(f for f in _identity_fields(rig) if f != "rig_epoch"))
 
 
 def _rows(cursor: sqlite3.Cursor) -> list[dict]:
@@ -512,6 +523,8 @@ class SceneMemoryStore:
         for name in sc.MATCH_FIELDS:
             if getattr(rig, name) != getattr(current, name):
                 return f"inactive: rig mismatch ({name})"
+        if rig.scene_sha256 is None and rig.scene_name != current.scene_name:  # both unhashed: the name is the scene
+            return "inactive: rig mismatch (scene_name)"
         return None
 
     def _all_entries(self) -> list[MemoryEntry]:

@@ -727,7 +727,8 @@ def create_app(settings: StereoSettings, service: StereoService | None = None, d
 
     install_part_routes(app, current_run=current_run, run_lock=run_lock, versions=bundle_versions,
                         profile_zoom=lambda: depth.status().get("profile", {}).get("zoom_level"),
-                        scene_memory_path=scene_memory_path or SCENE_MEMORY_PATH, source=settings.source)
+                        scene_memory_path=scene_memory_path or SCENE_MEMORY_PATH, source=settings.source,
+                        sim_scene_name=settings.sim_scene, sim_panel_url=settings.sim_panel_url)
     install_t3_routes(app, camera=camera, settings=settings, zoom_context=zoom_context, depth=depth,
                       capture_record=capture_record, analyze_pair=analyze_pair, make_pair_bundle=make_pair_bundle,
                       history_dir=settings.t3_history_dir, speak=lambda text: speech.speak(text, client=audio))

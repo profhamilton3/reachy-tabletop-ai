@@ -26,6 +26,7 @@ from reachy_ai.perception import part_perception as pp
 from reachy_ai.perception import part_scene_adapter as adapter
 from reachy_ai.perception import scene_builder as builder
 from reachy_ai.perception import scene_contract as sc
+from reachy_ai.perception import sim_scene_identity as sim_scene
 from reachy_ai.perception.procedures import (
     PART_DEFAULT_SPOT,
     PART_DESIGN_CHOICES,
@@ -49,10 +50,14 @@ SCENE_NOTE = ("Adds one sighting to the scene memory (sim only; memory is a prio
 
 def install_part_routes(app, *, current_run, run_lock, versions, profile_zoom, scene_memory_path="scene_memory.sqlite",
                         source="sim", rig_layout_id=adapter.DEFAULT_RIG_LAYOUT_ID,
-                        mount_id=builder.DEFAULT_MOUNT_ID):
+                        mount_id=builder.DEFAULT_MOUNT_ID, sim_scene_name=None, sim_panel_url=None,
+                        scene_reader=None):
     """Mount the routes. `current_run()` gives the capture run (or raises 409), `versions()` the bundle's version
-    block, and `profile_zoom()` the zoom level the lens calibration is valid at. `app.state.part_latest()` gives the
-    decision panel the current run's analysis: (PartResult, bundle name, bundle bytes), or None."""
+    block, and `profile_zoom()` the zoom level the lens calibration is valid at. A sim head sweep's rig names the sim
+    scene (sim_scene_identity.resolve: the operator's `sim_scene_name` and, given `sim_panel_url`, the camera
+    service's read-only GET /scene through `scene_reader`); without one the sweep is refused.
+    `app.state.part_latest()` gives the decision panel the current run's analysis: (PartResult, bundle name, bundle
+    bytes), or None."""
     held = {"reference": None, "analysis": None, "sweep": None, "scene": None}
     busy = threading.Lock()
 
@@ -94,7 +99,12 @@ def install_part_routes(app, *, current_run, run_lock, versions, profile_zoom, s
         if source != "sim":
             raise HTTPException(409, "Scene memory is sim only: a robot head sweep has no torso-frame board pose yet")
         try:
-            rig = adapter.sweep_rig(data, rig_layout_id=rig_layout_id, mount_id=mount_id)
+            scene = sim_scene.resolve(sim_scene_name, sim_panel_url, scene_reader or sim_scene.read_scene_name)
+        except sim_scene.SceneIdentityError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        try:
+            rig = adapter.sweep_rig(data, rig_layout_id=rig_layout_id, mount_id=mount_id, scene_name=scene.name,
+                                    scene_sha256=scene.sha256)
         except adapter.PartSceneRefused as exc:
             raise HTTPException(409, str(exc)) from exc
         rig = dataclasses.replace(rig, rig_epoch=memory_epoch(rig))
@@ -108,12 +118,12 @@ def install_part_routes(app, *, current_run, run_lock, versions, profile_zoom, s
         if fit.pose is None:
             raise HTTPException(409, "No board pose from this head sweep: " + "; ".join(fit.warnings))
         held["sweep"], held["scene"] = {"fit": fit, "rig": rig, "name": name, "poses": fit.pose.poses_used,
-                                        "source": fit.pose.source}, None
+                                        "source": fit.pose.source, "sim_scene": scene.to_dict()}, None
 
     def view() -> dict:
         reference, analysis, sweep, built = held["reference"], latest(), held["sweep"], held["scene"]
         return {
-            "head_sweep": None if sweep is None else {k: sweep[k] for k in ("name", "poses", "source")},
+            "head_sweep": None if sweep is None else {k: sweep[k] for k in ("name", "poses", "source", "sim_scene")},
             "scene_memory": {"path": str(scene_memory_path), "note": SCENE_NOTE,
                              "scene": None if built is None or scene_latest() is None else {
                                  "scene_id": built["part_scene"].scene.scene_id, "cell": built["cell"],

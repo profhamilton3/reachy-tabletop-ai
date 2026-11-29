@@ -343,7 +343,16 @@ Sim only (`--source sim`); a robot viewer refuses. The page's *Scene memory* box
 
 1. Run the **Head sweep** procedure and press *Keep this run as the head sweep* **before starting another run** (a new
    run replaces the current one), or `PUT /api/stereo/part/head-sweep` with a head-sweep bundle `.zip` as the body.
-   The board pose is fitted at once. Keeping a sweep also records the scene memory's rig epoch at that time.
+   The board pose is fitted at once. Keeping a sweep also records the scene memory's rig epoch at that time, and
+   the **sim scene** the rig is in (`perception/sim_scene_identity.py`, #85/#13): the scene the operator selected
+   (`--sim-scene`; StereoLauncher.sh passes it, default `FWDCenterLabSivaPool`), checked against the sim camera
+   service's read-only `GET /scene` when the viewer has its URL (`--sim-panel-url`; the launcher passes it). If they
+   disagree, or the viewer knows no scene, the sweep is refused (409). The simulator has **no read-only scene or
+   compiled-model hash** yet (asked for in reachy-1-2-sim#232), so `RigIdentity.scene_sha256` stays empty and the
+   scene is known by its name: scene memory then requires the names to match, so an entry remembered in
+   `FWDCenterLabSivaPool` is inactive ("rig mismatch (scene_name)") while the rig is `FWDCenterLabSivaPoolBlack`.
+   Where both rigs carry a hash, the hash decides, as before. A scene file edited in place keeps its name and is not
+   told apart until the hash exists.
 2. Keep the empty-board reference and analyse the part as before.
 3. Tick *Confirm* and press *Add to scene memory* (`POST /api/stereo/part/scene` with `{"confirm": true}`; without it,
    409). It builds the part scene from exactly the analysed run, the kept reference and the kept sweep, and adds it to

@@ -22,6 +22,10 @@
 #   --port <port>    web port (default 8081); give -KILL the same --port
 #   --dry-run        no --allow-* flags and no REACHY_ENABLE_MOTION (inherited ones are dropped)
 #   --setup          (re)install the viewer's packages into ./.venv, then launch
+#   --sim-scene <n>  the scene the simulator runs (default FWDCenterLabSivaPool, what
+#                    ~/reachy-1-2-sim/SivaLabLauncher.sh starts); it keys the scene
+#                    memory. The viewer checks it against the sim camera service's
+#                    read-only GET /scene ($REACHY_PANEL_URL, default http://127.0.0.1:8080)
 #   -- <args>        passed through to reachy-stereo, e.g. -- --fps 10 --sim-lens pinhole
 #
 # Access:
@@ -48,6 +52,9 @@ IP_GIVEN=0
 KILL=0
 SETUP=0
 DRY_RUN=0
+SIM_SCENE="${REACHY_SIM_SCENE:-FWDCenterLabSivaPool}"
+SIM_SCENE_GIVEN=0
+SIM_PANEL_URL="${REACHY_PANEL_URL:-http://127.0.0.1:8080}"
 EXTRA=()
 
 usage() {
@@ -71,6 +78,9 @@ while [ $# -gt 0 ]; do
         --port)
             [ $# -ge 2 ] || fail "--port needs a number"
             PORT="$2"; shift ;;
+        --sim-scene)
+            [ $# -ge 2 ] && [ -n "$2" ] || fail "--sim-scene needs a scene name"
+            SIM_SCENE="$2"; SIM_SCENE_GIVEN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; EXTRA=("$@"); break ;;
         *) usage >&2; fail "Unknown argument: $1" ;;
@@ -135,6 +145,12 @@ if [ "$SOURCE" = robot ]; then
 elif [ "$IP_GIVEN" = 1 ]; then
     fail "--ip is only for robot mode (the simulator is always localhost)"
 fi
+if [ "$SOURCE" = robot ] && [ "$SIM_SCENE_GIVEN" = 1 ]; then
+    fail "--sim-scene is only for the simulator"
+fi
+case "$SIM_SCENE" in
+    ''|*[!A-Za-z0-9_.-]*) fail "--sim-scene must be a scene name (letters, digits and _ . -)" ;;
+esac
 
 # Creates ./.venv if needed and installs this checkout (editable, with the
 # analysis extra) into it. A .venv created by this run is removed again if the
@@ -196,6 +212,8 @@ if [ "$SOURCE" = robot ]; then
     else
         echo "    robot  : from REACHY_IP"
     fi
+else
+    echo "    scene  : $SIM_SCENE (checked against the sim camera service's GET /scene)"
 fi
 if [ "$DRY_RUN" = 1 ]; then
     echo "    head motion : DRY-RUN (logged only; nothing moves)"
@@ -228,14 +246,14 @@ if [ "$DRY_RUN" = 1 ]; then
             ${EXTRA[@]+"${EXTRA[@]}"} >"$LOG" 2>&1 &
     else
         env -u REACHY_IP -u REACHY_ENABLE_MOTION nohup "$BIN" --source sim --port "$PORT" \
-            ${EXTRA[@]+"${EXTRA[@]}"} >"$LOG" 2>&1 &
+            --sim-scene "$SIM_SCENE" --sim-panel-url "$SIM_PANEL_URL" ${EXTRA[@]+"${EXTRA[@]}"} >"$LOG" 2>&1 &
     fi
 elif [ "$SOURCE" = robot ]; then
     REACHY_IP="$ROBOT_IP" REACHY_ENABLE_MOTION=true nohup "$BIN" --source robot --port "$PORT" --allow-head-motion --allow-zoom-commands --allow-gripper-motion \
         ${EXTRA[@]+"${EXTRA[@]}"} >"$LOG" 2>&1 &
 else
     env -u REACHY_IP REACHY_ENABLE_MOTION=true nohup "$BIN" --source sim --port "$PORT" --allow-head-motion --allow-zoom-commands --allow-gripper-motion \
-        ${EXTRA[@]+"${EXTRA[@]}"} >"$LOG" 2>&1 &
+        --sim-scene "$SIM_SCENE" --sim-panel-url "$SIM_PANEL_URL" ${EXTRA[@]+"${EXTRA[@]}"} >"$LOG" 2>&1 &
 fi
 PID=$!
 
