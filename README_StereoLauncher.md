@@ -96,6 +96,7 @@ Then open **http://localhost:8081**.
 | `--ip <address>` | The robot's address, when `REACHY_IP` is unset or wrong. Robot mode only. |
 | `--port <port>` | The web port (default 8081). Give `-KILL` the same `--port`. |
 | `--dry-run` | Nothing moves: no head motion, no zoom commands, and any inherited `REACHY_ENABLE_MOTION` is dropped. |
+| `--sim-scene <name>` | Sim only: the scene the simulator runs (default `FWDCenterLabSivaPool`, what `SivaLabLauncher.sh` starts; or `REACHY_SIM_SCENE`). It goes into the scene memory's rig identity. The viewer checks it against the sim camera service's read-only `GET /scene` (`REACHY_PANEL_URL`, default `http://127.0.0.1:8080`) and refuses a head sweep if they disagree. |
 | `--setup` | (Re)install the viewer into `./.venv`, then launch. |
 | `-- <args>` | Passed through to `reachy-stereo`, e.g. `-- --fps 10`, `-- --sim-lens pinhole`, `-- --sdk-port 50055 --camera-port 50057`. |
 

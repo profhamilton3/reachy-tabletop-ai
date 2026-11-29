@@ -232,8 +232,8 @@ def neck_readback(service, roll=0.0, pitch=0.0, yaw=0.0, observed_ns=None):
         for n, v in (("neck_roll", roll), ("neck_pitch", pitch), ("neck_yaw", yaw))}})
 
 
-def viewer(source="robot", level="OUT"):
-    service = StereoService(StereoSettings(source=source))
+def viewer(source="robot", level="OUT", **settings):
+    service = StereoService(StereoSettings(source=source, **settings))
     service._new_session()
     for eye in ("left", "right"):
         service._accept({"kind": "diagnostics", "section": eye, "values": {"zoom_level": level}})

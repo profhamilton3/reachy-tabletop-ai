@@ -41,3 +41,15 @@ def test_launcher_banner_states_head_and_zoom_modes_and_the_robot_warning():
     assert "head motion : LIVE (neck only; each move needs a confirm tick)" in TEXT
     assert "zoom        : LIVE" in TEXT and "head motion : DRY-RUN" in TEXT and "zoom        : DRY-RUN" in TEXT
     assert "Keep a hand near 'Stop head'. Close any notebook connected to the robot." in TEXT
+
+
+def test_the_sim_start_lines_name_the_sim_scene_and_read_the_camera_service():
+    """#85/#13: the sim viewer's RigIdentity names the scene; the robot's never does."""
+    sim = [c for c in start_lines() if "--source sim" in c]
+    robot = [c for c in start_lines() if "--source robot" in c]
+    assert len(sim) == 2 and len(robot) == 2
+    for command in sim:
+        assert '--sim-scene "$SIM_SCENE"' in command and '--sim-panel-url "$SIM_PANEL_URL"' in command
+    assert not any("--sim-scene" in c for c in robot)
+    assert 'SIM_SCENE="${REACHY_SIM_SCENE:-FWDCenterLabSivaPool}"' in TEXT
+    assert "--sim-scene is only for the simulator" in TEXT
