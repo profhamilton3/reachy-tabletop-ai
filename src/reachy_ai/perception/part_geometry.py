@@ -69,6 +69,10 @@ class BoardNotFound(ValueError):
     """The empty-board image does not give a usable board pose."""
 
 
+class NoZoomTransfer(ValueError):
+    """A board pose found at one zoom cannot be carried to another: nothing says how the camera moves with zoom."""
+
+
 # ---------------------------------------------------------------- the lens at a zoom level
 
 @dataclass(frozen=True)
@@ -207,6 +211,29 @@ def fit_board(image: np.ndarray, lens: EyeLens, source: str) -> BoardPoseEye:
         raise BoardNotFound(f"the board fit in the {lens.eye} eye is off by {rms:.2f} px "
                             f"(limit {BOARD_RMS_LIMIT_PX}): is the board empty and is this the stated zoom?")
     return pose
+
+
+def check_zoom_transfer(source: str) -> None:
+    """NoZoomTransfer unless a board pose may be carried from one zoom to another on a `source` capture."""
+    if source != "sim":
+        raise NoZoomTransfer(f"the board pose cannot be carried from one zoom to another on a {source} capture: no "
+                             "per-zoom calibration yet (#28 B)")
+
+
+def board_pose_at_zoom(pose: BoardPoseEye, lens: EyeLens, source: str) -> BoardPoseEye:
+    """The board pose of the same eye at the same head pose, at another zoom: the extrinsics of `pose` (fitted at
+    one zoom) with `lens`, the other zoom's intrinsics (owner, 2026-11-29, #84/#80).
+
+    sim: the zoom model changes only the cameras' field of view (reachy-1-2-sim renderer.set_zoom sets cam_fovy;
+    native_mujoco/zoom.py), so the camera does not move and the pose carries over exactly; its error is the source
+    fit's. `rms_px` is the source fit's, scaled to the new focal length.
+    robot: a motorised lens's optical centre can move with zoom, and nothing yet measures by how much. That needs the
+    per-zoom calibration (#28 B); until it exists, NoZoomTransfer, never a guess."""
+    check_zoom_transfer(source)
+    if lens.eye != pose.lens.eye:
+        raise ValueError(f"the {pose.lens.eye} eye's pose cannot be given the {lens.eye} eye's lens")
+    scale = float(lens.pinhole[0, 0] / pose.lens.pinhole[0, 0])
+    return BoardPoseEye(lens, pose.rvec.copy(), pose.tvec.copy(), pose.rms_px * scale, pose.corners, pose.half_m)
 
 
 class _AsGeometry:

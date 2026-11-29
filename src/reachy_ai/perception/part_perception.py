@@ -8,7 +8,9 @@ It reads the captures only. `ground_truth.json`, the operator's labels in the pa
 is for grading (a test alters it and expects the same answer).
 
 Method (part_geometry, part_hole, part_colour):
-  1. per zoom level and eye, the board's pose from the empty-board capture;
+  1. per zoom level and eye, the board's pose from the empty-board capture (the grid finder's; at zoom IN, when the
+     finder does not find the board, zoom OUT's pose from the same head pose with the IN lens, on the simulator only:
+     the robot needs its per-zoom calibration first, #28 B; details["levels"][level]["board_pose_path"]);
   2. the part's outline from the change against that capture (a cast shadow removed);
   3. a box, an upright cylinder and a lying cylinder fitted to the outlines of both eyes and both captures at zoom IN
      (OUT only if IN cannot be used, and otherwise as a cross-check);
@@ -195,6 +197,13 @@ def reference_problems(reference: Run, profile_zoom: str | None = None) -> list:
 
 # ---------------------------------------------------------------- the views
 
+#: Where a level's board pose came from (owner, 2026-11-29, #84/#80): the grid finder on that zoom's empty-board
+#: capture, or, when the finder does not find the board at zoom IN, zoom OUT's fit at the same head pose carried over
+#: with the IN lens (part_geometry.board_pose_at_zoom; simulator only until the per-zoom calibration, #28 B).
+POSE_FINDER, POSE_DERIVED = "finder", "derived_from_out"
+DERIVED_LEVEL, DERIVED_FROM = "IN", "OUT"
+
+
 @dataclass
 class LevelViews:
     level: str
@@ -202,6 +211,8 @@ class LevelViews:
     references: dict = field(default_factory=dict)    # eye -> the empty-board image
     per_shot: list = field(default_factory=list)      # [(Shot, {eye: View})]
     problems: list = field(default_factory=list)
+    pose_paths: dict = field(default_factory=dict)    # eye -> POSE_FINDER or POSE_DERIVED
+    notes: list = field(default_factory=list)         # why a pose was derived (the finder's own words)
 
     def views(self) -> list:
         return [view for _, eyes in self.per_shot for view in eyes.values()]
@@ -214,9 +225,30 @@ def _same_head(a: dict | None, b: dict | None) -> bool:
     return a is not None and b is not None and max(abs(a[n] - b[n]) for n in NECK_JOINTS) <= NECK_TOLERANCE_DEG
 
 
+def derived_pose(eye: str, source: str, lens: pg.EyeLens | None, empties: list, base: LevelViews):
+    """(the board pose, the empty-board capture it is used with) of `eye` at `lens`'s zoom, carried over from
+    `base`, the same reference's views at another zoom. NoZoomTransfer, saying why, when it cannot be: not a
+    simulator capture (no per-zoom calibration, #28 B), no pose at `base`'s zoom, or no empty-board capture at this
+    zoom from the same head pose as the one `base`'s pose was fitted on."""
+    pg.check_zoom_transfer(source)
+    if eye not in base.poses:
+        raise pg.NoZoomTransfer(f"zoom {base.level} gave no board pose in the {eye} eye to derive one from")
+    fitted_on = base.references[eye]
+    empty = next((e for e in empties if _same_head(e.neck_deg, fitted_on.neck_deg)), None)
+    if empty is None:
+        raise pg.NoZoomTransfer(f"no empty-board capture at this zoom shares the head pose of the zoom {base.level} "
+                                "one the board was found on")
+    return pg.board_pose_at_zoom(base.poses[eye], lens, source), empty
+
+
 def level_views(level: str, part: Run, reference: Run, profile_zoom: str | None = None,
-                outline_offset_px: float = 0.0, poses: tuple | None = None) -> LevelViews:
-    """The part's outlines at one zoom, each eye against that eye's empty-board capture at the same zoom."""
+                outline_offset_px: float = 0.0, poses: tuple | None = None,
+                derive_from: LevelViews | None = None) -> LevelViews:
+    """The part's outlines at one zoom, each eye against that eye's empty-board capture at the same zoom.
+
+    The board pose is the grid finder's on this zoom's empty-board capture. When the finder does not find the board
+    and `derive_from` (the same reference's views at another zoom) is given, the pose is derived from it
+    (derived_pose); `pose_paths` records which, per eye."""
     out = LevelViews(level)
     shots, empties = part.at(level), reference.at(level)
     if not shots:
@@ -236,16 +268,31 @@ def level_views(level: str, part: Run, reference: Run, profile_zoom: str | None 
             try:
                 lens = pg.eye_lens(first.source, level, eye, first.sim_lens or "distorted", profile_zoom)
             except pg.NoCameraModel as exc:
-                out.problems.append(str(exc))
+                problem = str(exc)
+                if derive_from is not None:
+                    try:
+                        derived_pose(eye, first.source, None, empties, derive_from)
+                    except pg.NoZoomTransfer as refused:
+                        problem += f"; {refused}"
+                out.problems.append(problem)
                 return out
             errors = []
             for empty in empties:
                 try:
                     out.poses[eye] = pg.fit_board(empty.images[eye], lens, first.source)
                     out.references[eye] = empty
+                    out.pose_paths[eye] = POSE_FINDER
                     break
                 except pg.BoardNotFound as exc:
                     errors.append(str(exc))
+            if eye not in out.poses and derive_from is not None:
+                try:
+                    out.poses[eye], out.references[eye] = derived_pose(eye, first.source, lens, empties, derive_from)
+                    out.pose_paths[eye] = POSE_DERIVED
+                    out.notes.append(f"{errors[-1]}: the {eye} eye's board pose is zoom {derive_from.level}'s, "
+                                     f"carried over with the zoom {level} lens")
+                except pg.NoZoomTransfer as refused:
+                    errors[-1] += f"; {refused}"
             if eye not in out.poses:
                 out.problems.append(errors[-1])
     for shot in shots:
@@ -497,11 +544,17 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
                      "reference_bundle": {"name": reference.name, "sha256": reference.sha256},
                      "source": part.shots[0].source, "levels": {}, "measured_at": None}
 
-    levels = {level: level_views(level, part, reference, profile_zoom) for level in LEVELS}
+    base = level_views(DERIVED_FROM, part, reference, profile_zoom)
+    levels = {level: base if level == DERIVED_FROM else
+              level_views(level, part, reference, profile_zoom,
+                          derive_from=base if level == DERIVED_LEVEL else None) for level in LEVELS}
     for level, views in levels.items():
         details["levels"][level] = {
             "problems": list(views.problems), "captures": len(views.per_shot),
-            "board_rms_px": {eye: round(p.rms_px, 3) for eye, p in views.poses.items()}}
+            "board_rms_px": {eye: round(p.rms_px, 3) for eye, p in views.poses.items()},
+            "board_pose_path": dict(views.pose_paths)}
+        if views.notes:
+            details["levels"][level]["board_pose_notes"] = list(views.notes)
     primary = next((levels[level] for level in LEVELS if levels[level].usable()), None)
 
     fit, kind, orientation, why = None, "unknown", "unknown", "no zoom level gave an outline in both eyes"
