@@ -247,8 +247,8 @@ def test_the_system_prompt_is_the_file_then_the_designs_without_costs_or_rules()
 
 
 def test_the_prompt_hash_is_of_the_file_as_it_is_read(tmp_path):
-    path = ROOT / "config" / "disposition" / "prompt_v1.md"
-    assert (PROMPT.version, PROMPT.sha256) == ("prompt_v1", hashlib.sha256(path.read_bytes()).hexdigest())
+    path = ROOT / "config" / "disposition" / "prompt_v2.md"
+    assert (PROMPT.version, PROMPT.sha256) == ("prompt_v2", hashlib.sha256(path.read_bytes()).hexdigest())
     (tmp_path / ai.PROMPT_FILE).write_text("edited")
     assert ai.load_prompt(tmp_path).sha256 != PROMPT.sha256
     (tmp_path / ai.PROMPT_FILE).write_text("  \n")
