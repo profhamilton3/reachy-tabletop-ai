@@ -21,7 +21,9 @@ the decision panel's input *part analysis*). Nothing in it can command the robot
    that do not fit are dropped; a fit worse than 1 px is refused. The squares are 127 mm in the sim and 129 mm
    (5.08 in) on the lab board: the wrong one costs about 1 px.
 2. **Finding the part:** what changed on the board against that run (largest difference over the three channels),
-   with cast shadows removed. No detector, so no PART classes are needed.
+   with cast shadows removed. No detector, so no PART classes are needed. Each outline point is then placed, along
+   the outline's normal, at the **maximum of the brightness gradient** across the edge (sub-pixel; the gradient of
+   that difference, taken before shadow pixels are zeroed). No fixed level: see "Edge placement (v2)" below.
 3. **Size and shape:** a box, an upright cylinder and a lying cylinder, each standing on the board, are fitted to
    the outlines of both eyes and both captures at zoom IN. The best must explain the outline, and the other shape
    must fit clearly worse; otherwise kind and orientation are `unknown`. Zoom OUT is only a cross-check.
@@ -116,8 +118,9 @@ the "between captures" part of a bound is zero here and will not be on the robot
 | hole diameter (true 25.4 mm) | reads 1.2 mm wide on average, largest error 1.8; bound holds 120 / 120 (before the 2026-11-28 rim fix; see below) |
 | flags raised on these clear views | none |
 
-The height bias is similar on all three rows (−1.9, −2.3, −1.6 mm). These numbers are the UNCORRECTED ones; a
-simulator-only correction was added afterwards (see "Measurement calibration (sim, v1)"). It says nothing about the
+The height bias is similar on all three rows (−1.9, −2.3, −1.6 mm). These numbers are the UNCORRECTED ones of the v1
+analyser (half-level edges); for v2 see "Edge placement (v2)", and for the simulator-only correction "Measurement
+calibration". It says nothing about the
 real lens, and a robot capture is never corrected.
 
 ### The other development cases (black and family scenes)
@@ -238,18 +241,86 @@ as it is. Options, none applied:
    brightness.
 4. Leave it: a straddle is a re-look, never a wrong decision. Every decision so far matched the spec.
 
-### Measurement calibration (sim, v1)
+**Owner decision (2026-11-28): the general fix, as the maximum of the brightness gradient.** That is not quite option
+1 (half-height of the edge), so it was implemented as a new option; see the next section.
 
-**What.** `config/perception/measurement_calibration_sim_v1.yaml` holds one additive bias for each of `height_mm`,
-`width_mm` and `hole_diameter_mm`: height **−1.971 mm** (n 240, median −1.775, SD 1.170), width **+0.230 mm** (n 240,
-median 0.138, SD 0.403), hole diameter **+0.478 mm** (n 120, median 0.600, SD 0.293). It is `provisional: true`,
-`source: sim`. Fit rule (also in the file): bias = the MEAN error (measured − truth) over the upright and yaw (turned)
-cases of the black, random2026 and random7 scenes, each measurement over the cases where it was measured (hole
-diameter: holed parts read `present`). The family scene was NOT used (as in the grader's convention). The file lists
-every case with its part bundle's SHA-256, the date (2026-11-28), the analyser version (`silhouette-solid-fit.v1` and
-the git commit the fit ran at). **It must never be fitted on a held-out `split_v0` combination.** Reproduce it with
-`scripts/fit_measurement_calibration.py --cases <dir> --out config/perception/measurement_calibration_sim_v1.yaml`;
+### Edge placement (v2): the gradient maximum (2026-11-28)
+
+**What changed** (`part_geometry._refine` and `_edge_peak`, `EDGE_METHOD = "gradient-max.v1"`, analyser method
+`silhouette-solid-fit.v2`). Each outline point used to go where the difference fell to half of its median 2 to 4 px
+inside. Now it goes to the steepest fall of the difference along the normal: the change over one pixel, sampled
+every 0.25 px over ±5.5 px, its peak refined by a parabola through the samples one pixel either side. That needs no
+level, so a dim, bright, sharp or soft edge is placed at the same point, its inflection. No per-colour threshold, and
+nothing was fitted to the palette. The edge's width (the `blurred` flag) is measured as before.
+
+**A second cause, found on the way.** The shadow mask also zeroes the outer tail of a part's own edge (it looks like
+the board evenly dimmed), so the difference fell off a cliff about 0.5 to 1 px outside the edge. A gradient taken on
+that finds the cliff, so it is taken on the difference before the zeroing. The shadow mask still decides what the
+blob is.
+
+**Synthetic check** (`tests/test_part_edge.py`, a disc of radius 30 px, anti-aliased, blurred): the old placement read
+a pale disc +0.29 px wide at σ 1.4 and +0.80 at σ 2.0. The new one reads every disc, dark or pale, σ 0.6 to 2.0,
+within 0.07 px. (A blurred convex edge's inflection moves in by about σ²/2R.)
+
+**Sim, uncorrected, 72 upright looks per scene** (the cases rendered at reachy-1-2-sim `c46f4e4`; error = value −
+truth, mm, mean ± SD (n)):
+
+| scene | height, v1 → v2 | width, v1 → v2 | hole diameter, v1 → v2 | height inside its bound |
+|---|---|---|---|---|
+| black | −2.02 ± 0.98 → −1.69 ± 0.82 | +0.16 ± 0.39 → +0.19 ± 0.43 | +0.36 ± 0.42 → +0.33 ± 0.46 (36) | 69 → 72 / 72 |
+| family | −1.94 ± 1.18 → −1.92 ± 1.13 (71) | +0.30 ± 0.39 → +0.29 ± 0.41 (71) | +0.56 ± 0.16 → +0.51 ± 0.21 (35) | 68 / 72 → 68 / 71 |
+| random2026 | −1.90 ± 1.09 → −1.96 ± 1.03 (71) | +0.28 ± 0.39 → +0.29 ± 0.37 (71) | +0.54 ± 0.17 → +0.53 ± 0.20 (35) | 69 / 72 → 70 / 71 |
+| random7 | −1.93 ± 1.41 → −2.06 ± 1.32 | +0.26 ± 0.46 → +0.34 ± 0.45 | +0.54 ± 0.19 → +0.56 ± 0.23 (36) | 68 → 68 / 72 |
+
+Width of upright cylinders by the part's colour (all scenes), v1 → v2:
+
+| colour | n | width error | over 0.7 mm | outline edge width |
+|---|---|---|---|---|
+| black | 36 | +0.26 → +0.32 | 5 → 6 | 1.04 px |
+| blue | 54 | +0.30 → +0.45 | 12 → 17 | 1.05 px |
+| orange | 9 | +0.20 → −0.03 | 1 → 0 | 1.27 px |
+| green | 36 → 34 | +0.62 → +0.60 | 17 → 17 | 1.23 px |
+| yellow | 9 | +0.65 → +0.75 | 4 → 4 | 1.28 px |
+
+What this says:
+
+- **The height spread is smaller in every scene** (SD 0.98 → 0.82 on black), and black heights now all lie inside
+  their bounds. Width and hole diameter barely move.
+- **The dependence of width on edge softness is halved** (upright cylinders: +1.30 → +0.62 mm per px of edge width,
+  r 0.29 → 0.16), **but the colour gap is not closed**: green and yellow still read about 0.6 to 0.75 mm wide. So edge
+  placement was not the main cause.
+- **What drives it instead: width and height trade off in the fit.** Seen from nearly above, a slightly wider and
+  shorter solid explains the same top face. On the v1 run the two errors are anti-correlated, −0.90 to −0.97 on the
+  cylinders, about −3.5 mm of height per +1 mm of width, and the looks over +0.7 mm wide read 3 to 5 mm short. The
+  holed cylinders do it most (PART211 15 / 36, PART221 18 / 36 over +0.7 mm, against 2 to 4 for PART210 and PART220).
+  That is a property of the view and the solid fit, not of the colour. Not changed here.
+- **New misses:** PART221 on r1c2 (family and random2026: the same frames) is now `unknown`: its best fit cost is
+  0.160 against the limit 0.16, so it is `occluded` and E re-looks (R10). PART121 on r3c2 (black) reads −2.43 mm
+  narrow against a width bound of 2.31: the outline points moved by under 0.25 px, but 31 % of that outline lies
+  against black tape (a lower limit only), and the box fit flips. Its spec disposition is `remeasure`, so no
+  decision depended on it. It is the only width outside its bound (v1: none).
+- Unchanged: kind and orientation on the other upright looks, hole presence, colour, `occluded` 24 / 24, `blurred`
+  48 / 48. Lying: `lying` 24 → 26, `unknown` 12 → 10, never `upright`; kind wrong 2 → 3 (PART210 end-on in family, as
+  well as PART211). Tilted cases were not re-rendered for this run.
+
+### Measurement calibration (sim, v2; v1 kept)
+
+**What.** `config/perception/measurement_calibration_sim_v2.yaml` holds one additive bias for each of `height_mm`,
+`width_mm` and `hole_diameter_mm`, fitted on the v2 analyser (gradient-max edges): height **−1.876 mm** (n 239,
+median −1.651, SD 1.116), width **+0.262 mm** (n 239, median 0.170, SD 0.412), hole diameter **+0.471 mm** (n 119,
+median 0.600, SD 0.334). It is `provisional: true`, `source: sim`. Fit rule (also in the file): bias = the MEAN error
+(measured − truth) over the upright and yaw (turned) cases of the black, random2026 and random7 scenes, each
+measurement over the cases where it was measured (hole diameter: holed parts read `present`). The family scene was NOT
+used (as in the grader's convention). The file lists every case with its part bundle's SHA-256, the date
+(2026-11-28), the analyser method (`silhouette-solid-fit.v2`) and the git commit the fit ran at (`a6edcda`, clean
+tree). **It must never be fitted on a held-out `split_v0` combination.** Reproduce it with
+`scripts/fit_measurement_calibration.py --cases <dir> --out config/perception/measurement_calibration_sim_v2.yaml`;
 the bundles hash the same on every build (the offline grader pins `entered_utc`; the viewer still stamps the time).
+
+**v1 is kept, never applied.** `measurement_calibration_sim_v1.yaml` (height −1.971, width +0.230, hole +0.478; SHA-256
+`313574746da4…8c91`, pinned by a test) is the file the v1 analyser's corrected numbers were made with. A file whose
+`analyser.method` is not the analyser's own is **not applied**, and the record says why (`applied: false`, "fitted
+for another analyser method", the error naming both methods): a bias belongs to the method that made the errors.
 
 **Where it is applied.** `part_perception.analyse` subtracts the bias (corrected = measured − bias) before the
 observation is built, so the sufficiency flags, configuration E and the part-scene adapter see corrected values;
@@ -264,38 +335,65 @@ it is not changed. The record is `details["measurement_calibration"]` (`applied`
 file, `source`, `corrections`, `uncorrected`, `note`), the part_scene.v1 annex's `measurement_calibration`, and a line in
 the viewer's part analysis. `grade_part_perception.py --no-calibration` runs the same code with the correction off.
 
-**Development numbers, no held-out case; fitted and evaluated on the same cases, so the "after" is optimistic.** The
-family scene was not used for the fit (its "after" is the only one not fitted on). 72 upright looks per scene; error =
-value − truth in mm, mean ± SD (n); bound median in mm (unchanged by the correction; the SD is unchanged too).
+#### Honest numbers: leave one scene out
 
-| Scene | Measurement | Before | After |
-|---|---|---|---|
-| black | height | −2.02 ± 0.98 (72); 4.3 | −0.05 ± 0.98 (72); 4.3 |
-| black | width | +0.16 ± 0.39 (72); 2.3 | −0.07 ± 0.39 (72); 2.3 |
-| black | hole diameter | +0.36 ± 0.42 (36); 2.4 | −0.12 ± 0.42 (36); 2.4 |
-| family | height | −1.94 ± 1.18 (72); 4.4 | +0.03 ± 1.18 (72); 4.4 |
-| family | width | +0.30 ± 0.39 (72); 2.3 | +0.07 ± 0.39 (72); 2.3 |
-| family | hole diameter | +0.56 ± 0.16 (36); 2.4 | +0.08 ± 0.16 (36); 2.4 |
-| random2026 | height | −1.90 ± 1.09 (72); 4.4 | +0.07 ± 1.09 (72); 4.4 |
-| random2026 | width | +0.28 ± 0.39 (72); 2.3 | +0.05 ± 0.39 (72); 2.3 |
-| random2026 | hole diameter | +0.54 ± 0.17 (36); 2.4 | +0.06 ± 0.17 (36); 2.4 |
-| random7 | height | −1.93 ± 1.41 (72); 4.4 | +0.04 ± 1.41 (72); 4.4 |
-| random7 | width | +0.26 ± 0.46 (72); 2.3 | +0.03 ± 0.46 (72); 2.3 |
-| random7 | hole diameter | +0.54 ± 0.19 (36); 2.4 | +0.06 ± 0.19 (36); 2.4 |
+**In-sample** is the shipped file applied to every scene; it was fitted on black, random2026 and random7, so those
+three are scored on the cases they were fitted on (optimistic), and family is the only scene it never saw.
+**Leave-one-scene-out** fits the same rule on three scenes and scores the fourth (owner, 2026-11-28); three of the
+four folds therefore include family in their fit, which the shipped file never does. The family fold IS the shipped
+fit. The shipped file stays fitted on all development cases. Reproduce with
 
-Configuration E (spec_v2 + rules_v3, the defaults in `reasoner/policy.py`), decided of the 72 upright looks, and how
-many of those decisions are the spec's `spec_disposition`:
+```sh
+python scripts/grade_part_perception.py --cases <dir> --no-calibration --json uncorrected.json
+python scripts/score_calibration_loso.py --rows uncorrected.json
+```
 
-| Scene | Before: decided | as the spec says | After: decided | as the spec says |
+(the scorer applies each fold's bias to the uncorrected observations exactly as `analyse` does; on the v1 analyser it
+reproduces the v1 in-sample decision counts 33 / 24 / 27 / 23 exactly).
+
+Configuration E (spec_v2 + rules_v3, the defaults in `reasoner/policy.py`), decided of the 72 upright looks; every
+decision in every column is the spec's `spec_disposition` (no wrong accept, reject or rework):
+
+| scene | leave-one-out bias h / w / hole (mm) | uncorrected | in-sample | **leave-one-out** | v1 analyser: in-sample, leave-one-out |
+|---|---|---|---|---|---|
+| black | −1.941 / +0.289 / +0.531 | 24 / 72 | 34 / 72 | **34 / 72** | 33, 33 |
+| family | −1.876 / +0.262 / +0.471 | 16 / 72 | 25 / 72 | **25 / 72** | 24, 24 |
+| random2026 | −1.868 / +0.262 / +0.465 | 16 / 72 | 30 / 72 | **30 / 72** | 27, 28 |
+| random7 | −1.837 / +0.247 / +0.452 | 20 / 72 | 29 / 72 | **28 / 72** | 23, 23 |
+| all | | 76 / 288 | 118 / 288 | **117 / 288** | 107, 108 |
+
+The four fold biases are within about 0.10 mm (height), 0.04 (width) and 0.08 (hole) of one another, so the
+in-sample and leave-one-out decision rates agree to within one look per scene: the correction is a stable shift,
+not something fitted to the scene it is scored on. The v1 analyser (half-level edges, v1 file) decided 30 / 20 / 17 /
+17 uncorrected, more than v2's 24 / 16 / 16 / 20, but fewer once corrected: v2's smaller height spread is what the
+correction can use. Against v1 + its file, 18 looks gained a decision and 7 lost one: R7 straddles on family PART211 r1c3 and
+r3c1, PART220 r2c1 and PART221 r2c3 and on random2026 PART221 r2c3, and PART221 r1c2 in family and random2026, now
+`unknown` (R10).
+
+**The three PART210 r2c3 looks** (family, random2026, random7), which v1's correction moved from reject to
+`remeasure`: all three now read 25.58 mm high against 25.4 (bound ± 4.07) and 49.07 mm wide against 49.2, and E gives
+`reject` by R4, the spec's disposition, both uncorrected and corrected (black too). Under v1 they read 25.43
+uncorrected, and v1's +1.97 mm moved them to 27.40, onto the straddle.
+
+Error per scene and measurement, upright looks, mm, mean ± SD (n) (the SD is the same in every column: the
+correction is a shift):
+
+| scene | measurement | uncorrected | in-sample | leave-one-out |
 |---|---|---|---|---|
-| black | 30 / 72 | 30 / 30 | 33 / 72 | 33 / 33 |
-| family | 20 / 72 | 20 / 20 | 24 / 72 | 24 / 24 |
-| random2026 | 17 / 72 | 17 / 17 | 27 / 72 | 27 / 27 |
-| random7 | 17 / 72 | 17 / 17 | 23 / 72 | 23 / 23 |
+| black | height | −1.69 ± 0.82 (72) | +0.19 | +0.25 |
+| black | width | +0.19 ± 0.43 (72) | −0.07 | −0.10 |
+| black | hole diameter | +0.33 ± 0.46 (36) | −0.14 | −0.20 |
+| family | height | −1.92 ± 1.13 (71) | −0.04 | −0.04 |
+| family | width | +0.29 ± 0.41 (71) | +0.03 | +0.03 |
+| family | hole diameter | +0.51 ± 0.21 (35) | +0.04 | +0.04 |
+| random2026 | height | −1.96 ± 1.03 (71) | −0.08 | −0.09 |
+| random2026 | width | +0.29 ± 0.37 (71) | +0.03 | +0.03 |
+| random2026 | hole diameter | +0.53 ± 0.20 (35) | +0.06 | +0.07 |
+| random7 | height | −2.06 ± 1.32 (72) | −0.18 | −0.22 |
+| random7 | width | +0.34 ± 0.45 (72) | +0.08 | +0.09 |
+| random7 | hole diameter | +0.56 ± 0.23 (36) | +0.09 | +0.11 |
 
-No decision, before or after, differs from the spec. Three looks moved the other way, from a decision to
-`remeasure` (the spec's disposition for that design is reject; not a wrong decision): family, random2026 and random7
-`up_210_r2c3`. The eight yaw (turned) looks per scene stay at 0 decided (remeasure) before and after.
+The eight yaw (turned) looks per scene stay at 0 decided (their spec disposition is `remeasure`).
 
 ## Into a perceived scene (#101)
 
