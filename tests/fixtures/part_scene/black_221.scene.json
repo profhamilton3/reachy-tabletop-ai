@@ -73,26 +73,26 @@
     {
       "bounds_coverage": 0.95,
       "bounds_m": [
-        0.004877,
-        0.004877,
+        0.004887,
+        0.004887,
         0.00476
       ],
       "bounds_provisional": true,
       "calibration_id": "sim-offline",
       "cell": "r2c2",
       "centre_m": [
-        0.22817,
-        0.001198,
-        -0.377505
+        0.22755,
+        0.00118,
+        -0.376425
       ],
       "depth_iqr_m": 0.0,
       "kind": "cylinder",
-      "kind_confidence": 0.9688,
+      "kind_confidence": 0.9805,
       "quat_wxyz": null,
       "size_m": [
-        0.05,
-        0.05,
-        0.06739
+        0.04953,
+        0.04953,
+        0.06955
       ],
       "size_source": "measured",
       "source": {
@@ -110,9 +110,9 @@
       "stereo_coverage": 0.0,
       "stereo_samples": 0,
       "surface_point_m": [
-        0.22817,
-        0.001198,
-        -0.34381
+        0.22755,
+        0.00118,
+        -0.34165
       ],
       "yaw_bound_deg": null
     }
@@ -121,12 +121,12 @@
   "pipeline": {
     "bounds_model_id": "none",
     "code_sha": "abcdef1",
-    "depth_method": "silhouette-solid-fit.v1",
+    "depth_method": "silhouette-solid-fit.v2",
     "detector_labels": [
       "cube",
       "cylinder"
     ],
-    "detector_model_sha256": "2f5b28047c1c0b936271038cee194f3eca350e16d00ba9c83ab1201104462399",
+    "detector_model_sha256": "3f62bae4f07527bd3908a5c651fefd7196255bbf036ad0613d98562dda091239",
     "dirty": false,
     "surface_correction_id": "none"
   },

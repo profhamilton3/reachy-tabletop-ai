@@ -74,12 +74,12 @@
   "pipeline": {
     "bounds_model_id": "none",
     "code_sha": "abcdef1",
-    "depth_method": "silhouette-solid-fit.v1",
+    "depth_method": "silhouette-solid-fit.v2",
     "detector_labels": [
       "cube",
       "cylinder"
     ],
-    "detector_model_sha256": "2f5b28047c1c0b936271038cee194f3eca350e16d00ba9c83ab1201104462399",
+    "detector_model_sha256": "3f62bae4f07527bd3908a5c651fefd7196255bbf036ad0613d98562dda091239",
     "dirty": false,
     "surface_correction_id": "none"
   },

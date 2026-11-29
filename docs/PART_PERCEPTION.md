@@ -24,7 +24,8 @@ the decision panel's input *part analysis*). Nothing in it can command the robot
    with cast shadows removed. No detector, so no PART classes are needed.
 3. **Size and shape:** a box, an upright cylinder and a lying cylinder, each standing on the board, are fitted to
    the outlines of both eyes and both captures at zoom IN. The best must explain the outline, and the other shape
-   must fit clearly worse; otherwise kind and orientation are `unknown`. Zoom OUT is only a cross-check.
+   must fit clearly worse; otherwise kind and orientation are `unknown`. Zoom OUT is only a cross-check. Since
+   2026-11-28 the fit is the robust one (`silhouette-solid-fit.v2`, "Robust solid fit" below).
 4. **Hole:** the fitted top face is rectified to millimetres and tested for a circle with an edge around most of it
    and the face just outside. Top face only: through and blind cannot be told apart from one view.
 5. **Colour:** CIELAB median over the part's pixels, clipped ones left out, white-balanced to the board's unclipped
@@ -240,6 +241,10 @@ as it is. Options, none applied:
 
 ### Measurement calibration (sim, v1)
 
+**Superseded for the analyser** by `sim_v2` with the robust solid fit (see "Robust solid fit" below). This file
+stays in the repository, unchanged, for its hash (pinned by a test). It is never applied to the v2 analyser: a file
+fitted for another analyser method is not applied, and the record says why.
+
 **What.** `config/perception/measurement_calibration_sim_v1.yaml` holds one additive bias for each of `height_mm`,
 `width_mm` and `hole_diameter_mm`: height **−1.971 mm** (n 240, median −1.775, SD 1.170), width **+0.230 mm** (n 240,
 median 0.138, SD 0.403), hole diameter **+0.478 mm** (n 120, median 0.600, SD 0.293). It is `provisional: true`,
@@ -354,6 +359,126 @@ leave-one-scene-out tests the calibration, not the analyser. No `split_v0` held-
 half-level crossing on the difference before that zeroing was tried with these half-level edges. Under ±1 grey-level
 noise on every frame (20 seeds) it made black_221 less repeatable (height SD 1.15 → 1.48 mm, width SD 0.26 → 0.33)
 and moved black_120_turned's height by −2.85 mm, outside its golden's 1 mm. So it is not applied.
+
+## Robust solid fit (`silhouette-solid-fit.v2`, 2026-11-28)
+
+Owner decision on #109, option (a): make the fit robust to the width-height trade-off; never loosen the golden
+tolerance. The outline (half-level edges) is unchanged. The numbers above this section are the v1 analyser's.
+
+### The cause: a fit that stopped short
+
+From above, a wider, shorter solid explains nearly the same outline. On black_221 the v1 fit read 65.42 mm, but the
+cost along the height, with the other parameters re-solved, has its minimum near 67.7 mm, and the profile was jagged:
+the footprint stayed frozen for several steps while the height moved. The silhouette's hull was built from the
+projected points **rounded to float32**, so the outline distances moved in steps of about 2 × 10⁻⁵ px. That is as large
+as the fit's finite-difference steps, so its Jacobian was noise and the solver stopped wherever that noise stalled it.
+±1 grey level of image noise then moved the stopping point by SD 1.2 to 1.5 mm, with jumps of 5 mm. That is the
+cross-platform golden failure of #109.
+
+### What changed (`part_geometry.fit_solid`)
+
+- **Full-precision silhouettes.** The hull's vertices are the float64 projections; only the choice of vertices
+  uses float32 (OpenCV needs it).
+- **One solid from both eyes.** This was already so in v1, and is now stated and tested. Both eyes and both captures
+  share one parameter set. Each eye sees the solid through its own board pose, and the solid stands on the board
+  with its top face parallel to the board plane at its height. Nothing per eye is free.
+- **Multi-start, then a scan along the height.** For the box and the upright cylinder, after the multi-start the
+  height is stepped ±16 mm in 2 mm steps. At each step the other parameters are re-solved, each warm-started from its
+  neighbour so the scan follows the trade-off's valley. The lowest point is refined, and kept only if it is lower.
+  The fit cannot settle in a side minimum.
+- **No prior.** Nothing pulls toward the spec's nominal sizes. A test fits synthetic outlines of off-spec solids
+  (41.3 × 57.9 mm and 35.5 × 33.1 mm cylinders, a 33.3 × 44.4 mm block) and recovers each to within 0.3 mm.
+- **The correlation in the bounds.** The width's fit term is now 2σ of the width itself, from the joint covariance
+  (for a square block, (a + b) / 2 including cov(a, b)); before, it was the largest single footprint σ. The
+  `Observation` has one bound per size and no joint field, so the tie travels in `details["bounds"]["height_width"]`
+  and in the part-scene annex's `height_width`:
+  - `correlation`;
+  - `width_per_height_mm`, how far the width moves per mm of height along the trade-off;
+  - `width_2sigma_given_height_mm`, the width's fit term if the height were known.
+
+  On black_221: −0.83, −0.227, 0.03 mm.
+
+### The gate: ±1 grey level of noise
+
+`scripts/check_fit_noise.py`: every pixel of every part frame moved by −1, 0 or +1 grey level (numpy seeds 1 to 20),
+clean reference, calibration off. Gate: height SD ≤ 0.5 mm and width SD ≤ 0.3 mm.
+
+| fixture | v1 height SD (range) | v1 width SD | **v2 height SD (range)** | **v2 width SD** |
+|---|---|---|---|---|
+| black_221 | 1.15 mm (64.68 to 70.55) | 0.26 | **0.010 (67.65 to 67.68)** | **0.004** |
+| black_120_turned | 1.54 (64.33 to 69.99) | 0.35 | **0.011 (68.19 to 68.22)** | **0.004** |
+| black_220_tilted | `unknown`, no size | | `unknown`, no size | |
+
+The part-scene goldens were regenerated for v2 and pass at the unchanged tolerance (1 mm in the scene, 1 in the
+annex).
+
+### Re-grade (offline renders at reachy-1-2-sim `c46f4e4`)
+
+Error, uncorrected, upright looks (72 per scene), mm, mean ± SD; correlation of the height and width errors:
+
+| scene | height v1 → v2 | width v1 → v2 | hole diameter v1 → v2 | error correlation v1 → v2 |
+|---|---|---|---|---|
+| black | −2.02 ± 0.98 → −1.91 ± **0.44** | +0.16 ± 0.39 → +0.14 ± **0.27** | +0.36 ± 0.42 → +0.34 ± 0.52 | −0.58 → −0.53 |
+| family | −1.94 ± 1.18 → −1.91 ± **0.63** | +0.30 ± 0.39 → +0.27 ± **0.32** | +0.56 ± 0.16 → +0.52 ± 0.18 | −0.80 → −0.65 |
+| random2026 | −1.90 ± 1.09 → −1.88 ± **0.57** | +0.28 ± 0.39 → +0.26 ± **0.31** | +0.54 ± 0.17 → +0.52 ± 0.16 | −0.72 → −0.46 |
+| random7 | −1.93 ± 1.41 → −1.98 ± **0.70** | +0.26 ± 0.46 → +0.25 ± **0.31** | +0.54 ± 0.19 → +0.56 ± 0.13 | −0.84 → −0.51 |
+
+- The height spread halves in every scene, and the largest height error drops from 4.6 to 6.2 mm to 2.9 to 4.0.
+- The height bound now holds the truth in **72 / 72** looks in every scene; on v1 it was 68 to 69. The bound
+  medians are 4.5 to 4.6 mm (v1: 4.3 to 4.4), because the fit's 2σ term is now a real one. The width bound holds
+  72 / 72, as before.
+- The mean height bias is unchanged (about −1.9 mm). It is not from the fit.
+- The hole diameter's spread on black is a little wider (0.42 → 0.52). The hole is read on the fitted top face,
+  which moved.
+- Turned blocks (yaw): height error mean −2.0 to −2.4 → −1.4 to −1.7 mm.
+- Lying parts (36): `lying` 29 (was 24), `unknown` 7, never `upright`. Kind is wrong in 3 (was 2): two on black,
+  one on family.
+- Tilted parts (24, rendered at a720f6b): `unknown` 24 / 24. The best cost is now 0.39 against the limit 0.16
+  (was 0.43).
+- Under spec_v1 (± 5 mm height tolerance) E now decides 0 of 72 per scene (was 1 to 2): the slightly wider height
+  bound straddles it. spec_v2 is the default.
+
+**Calibration `sim_v2`** (`config/perception/measurement_calibration_sim_v2.yaml`): the same rule and cases as v1,
+fitted at 1cce26a with a clean tree. Height **−1.882 mm** (n 240, median −1.82, SD 0.568); width **+0.202** (n 240,
+median 0.11, SD 0.290); hole diameter **+0.473** (n 120, median 0.60, SD 0.331). Its `analyser.method` is
+`silhouette-solid-fit.v2`. `sim_v1` is kept, and its SHA-256 is pinned by a test.
+
+Configuration E (spec_v2 + rules_v3), decided of 72 upright looks. Every decision in every column is the spec's:
+
+| scene | leave-one-out fold: bias h / w / hole (mm) | uncorrected | in-sample (v2 file) | **leave-one-out** | v1 analyser + sim_v1: uncorrected / in-sample / leave-one-out |
+|---|---|---|---|---|---|
+| black | −1.877 / +0.246 / +0.539 | 30 | 35 | **35** | 30 / 33 / 33 |
+| family | −1.882 / +0.202 / +0.473 | 23 | 27 | **27** | 20 / 24 / 24 |
+| random2026 | −1.892 / +0.207 / +0.472 | 24 | 32 | **32** | 17 / 27 / 28 |
+| random7 | −1.866 / +0.213 / +0.462 | 22 | 31 | **31** | 17 / 23 / 23 |
+| all | | 99 / 288 | 125 / 288 | **125 / 288** | 84 / 107 / 108 |
+
+The folds' biases agree to 0.03 mm (height), 0.05 (width) and 0.08 (hole), and in-sample equals leave-one-out in
+every scene. After correction, the per-scene mean errors are within 0.11 mm (height), 0.11 (width) and 0.20 (hole)
+of zero, leave-one-out.
+
+**The green and yellow width effect is not closed by the fit.** Upright cylinders, all scenes, width error (mm), and
+how many read over 0.7 mm wide:
+
+| colour | n | outline edge width | v1: width error, over 0.7 | **v2: width error, over 0.7** |
+|---|---|---|---|---|
+| black | 36 | 1.04 px | +0.26, 5 | **+0.21, 2** |
+| blue | 54 | 1.05 | +0.30, 12 | **+0.30, 8** |
+| orange | 9 | 1.27 | +0.20, 1 | **+0.03, 0** |
+| green | 36 | 1.23 | +0.62, 17 | **+0.54, 8** |
+| yellow | 9 | 1.28 | +0.65, 4 | **+0.69, 2** |
+
+Fewer cylinders read over 0.7 mm wide, because the spread is smaller. But green and yellow together still read
+0.36 mm wider than black (v1: 0.37). So the fit's trade-off was **not** the cause of the colour gap: the fit now
+holds still under noise and the gap stays. What is left points at the outline's edge placement on a soft edge
+(options 1 and 2 under "What is left: width on bright cylinders"). Orange, also soft-edged (1.27 px), does not read
+wide, so it is not the edge width alone. Not investigated further here. (The v1 "over 0.7" counts are recomputed
+from the same rows as v2, so yellow reads 4 here and 5 in the older table.)
+
+**The three PART210 r2c3 looks** (family, random2026, random7), which v1's correction moved from `reject` to
+`remeasure`, now read 23.37 mm high uncorrected and 25.25 corrected (true 25.40; bound ± 4.42), and 49.31 / 49.11 mm
+wide (true 49.21). E gives `reject` by R4, the spec's disposition, both uncorrected and corrected. The black look at
+r2c3, which v1 read 20.40 mm high (remeasure by R7, uncorrected), now reads 24.18 and gives `reject` too.
 
 ## Into a perceived scene (#101)
 

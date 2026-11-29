@@ -2,6 +2,7 @@
   "parts": [
     {
       "board_position_mm": null,
+      "height_width": null,
       "measured_at": "IN",
       "measurement_calibration": {
         "applied": false,
