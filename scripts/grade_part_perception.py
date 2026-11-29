@@ -97,6 +97,8 @@ def truth_of(case: dict) -> dict:
 
 
 def expected_colour(case: dict, family_rgba: dict) -> str:
+    if case.get("colour_name"):  # a pool piece (#80 near-miss set): the render script names its colour
+        return case["colour_name"]
     if case["variant"] == "black":
         return "black"
     if case["variant"] == "family":
@@ -142,9 +144,10 @@ def grade_one(job) -> dict:
     if colour is not None:
         # like for like: the sim's reference keeps the clipped pixels and uses no white balance
         delta = round(float(np.linalg.norm(np.subtract(colour["lab_raw_all"], REFERENCE_LAB[colour_name]))), 1)
-    return {"configuration_e": configuration_e(result.observation, case["design"]),
+    spec_part = case.get("spec_part", True)  # a pool piece (#80 near-miss set) has no spec row to compare with
+    return {"configuration_e": configuration_e(result.observation, case["design"]) if spec_part else None,
             "configuration_e_by_spec": {version: configuration_e(result.observation, case["design"], name)
-                                        for version, name in SPEC_FILES.items()},
+                                        for version, name in SPEC_FILES.items()} if spec_part else None,
             "part_bundle_sha256": result.details["part_bundle"]["sha256"],
             "measurement_calibration": result.details["measurement_calibration"],
             "variant": case["variant"], "set": "blur" if blur else case["set"], "blur": blur,
