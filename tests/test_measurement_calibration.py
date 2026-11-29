@@ -1,5 +1,5 @@
-"""Sim measurement calibration v1 (#84): the loader, the correction of sim captures, the robot refusal and the
-deterministic offline bundle hash."""
+"""Sim measurement calibration (#84; v2 since the robust solid fit, v1 kept for its hash): the loader, the
+correction of sim captures, the robot refusal and the deterministic offline bundle hash."""
 import copy
 import hashlib
 import json
@@ -67,6 +67,7 @@ def test_a_valid_file_loads_with_its_sha256_and_biases(good_file):
     lambda d: d.update(cases=[{"case": "x", "part_bundle_sha256": "nothex"}]),
     lambda d: d.update(cases=[{"case": "x"}]),
     lambda d: d["analyser"].pop("git_commit"),
+    lambda d: d["analyser"].update(method=""),
 ])
 def test_a_bad_file_is_refused(change):
     with pytest.raises(mcal.CalibrationError):
@@ -108,6 +109,30 @@ def test_resolve_records_an_invalid_file_for_a_sim_capture_instead_of_skipping_s
     bad = tmp_path / "bad.yaml"
     bad.write_bytes(mutated(lambda d: d.update(extra=1)))
     assert "unknown key" in mcal.resolve("sim", path=bad)[1]["error"]
+
+
+#: sim_v1 as committed in 393592e: the file the v1 analyser's corrected numbers were made with. Kept, never edited.
+SIM_V1_SHA256 = "313574746da45c7177d9af6777d784ae30d18f8c4a04c4b52bbe56a2d7278c91"
+
+
+def test_sim_v1_is_kept_unchanged_for_its_hash_and_is_of_the_v1_analyser():
+    v1 = mcal.load(mcal.SIM_V1_FILE)
+    assert v1.sha256 == SIM_V1_SHA256 and v1.version == "sim_v1" and v1.method == "silhouette-solid-fit.v1"
+    assert mcal.SIM_FILE.name == "measurement_calibration_sim_v2.yaml" and mcal.load().version == "sim_v2"
+
+
+def test_a_file_fitted_for_another_analyser_method_is_not_applied_and_the_record_says_why():
+    calibration, record = mcal.resolve("sim", path=mcal.SIM_V1_FILE, method=pp.METHOD)
+    assert calibration is None and record["applied"] is False and record["corrections"] == {}
+    assert "another analyser method" in record["note"] and "not skipped silently" in record["note"]
+    assert "silhouette-solid-fit.v1" in record["error"] and pp.METHOD in record["error"]
+    assert mcal.resolve("sim", method=pp.METHOD)[1]["applied"] is True  # the shipped file is of this method
+
+
+def test_the_analyser_refuses_the_v1_file(reference):  # noqa: F811
+    record = pp.analyse(part_zip("black_221"), reference, calibration_file=mcal.SIM_V1_FILE).details[
+        "measurement_calibration"]
+    assert record["applied"] is False and "another analyser method" in record["note"]
 
 
 # --- the analysis ----------------------------------------------------------------------------------

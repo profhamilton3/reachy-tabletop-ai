@@ -1,6 +1,6 @@
 """Measurement calibration for the part analysers (#84): a versioned, per-measurement additive bias.
 
-A calibration file (config/perception/measurement_calibration_sim_v1.yaml) holds one bias in mm for each of
+A calibration file (config/perception/measurement_calibration_sim_v2.yaml) holds one bias in mm for each of
 height_mm, width_mm and hole_diameter_mm, fitted on DEVELOPMENT simulator cases only (scripts/
 fit_measurement_calibration.py). `part_perception.analyse` subtracts it, before the observation is built, from the
 captures whose source is "sim". A robot capture is never corrected: there is no robot calibration file, and the
@@ -10,7 +10,10 @@ The record travels in `details["measurement_calibration"]` (the disposition cont
 and the simulator vendors it, so it is not changed) and in the part_scene.v1 annex.
 
 A calibration file that is missing or invalid for a sim capture is never skipped silently: the record says
-`applied: false` with the error, and nothing is corrected.
+`applied: false` with the error, and nothing is corrected. So is one fitted for another analyser method (its
+`analyser.method`): a bias belongs to the method that made the errors. sim_v1 (fitted on silhouette-solid-fit.v1)
+is kept in the repository for its hash; the analyser uses sim_v2 (silhouette-solid-fit.v2, the robust solid fit,
+#84).
 """
 from __future__ import annotations
 
@@ -21,7 +24,9 @@ from pathlib import Path
 from typing import Any
 
 CALIBRATION_DIR = Path(__file__).resolve().parents[3] / "config" / "perception"
-SIM_FILE = CALIBRATION_DIR / "measurement_calibration_sim_v1.yaml"
+SIM_FILE = CALIBRATION_DIR / "measurement_calibration_sim_v2.yaml"
+#: Kept for its hash: the file the v1 analyser was corrected with. Never applied to v2.
+SIM_V1_FILE = CALIBRATION_DIR / "measurement_calibration_sim_v1.yaml"
 SCHEMA_VERSION = "measurement_calibration.v1"
 MEASUREMENTS = ("height_mm", "width_mm", "hole_diameter_mm")
 #: A bias this large is a broken fit, not a calibration.
@@ -44,6 +49,7 @@ class Calibration:
     file: str            # the repository-relative path, never an absolute one
     sha256: str          # of the file's bytes
     bias_mm: dict        # measurement -> mm, subtracted from the measured value
+    method: str = ""     # the analyser method it was fitted on (analyser.method)
 
     def record(self) -> dict:
         return {"applied": True, "file": self.file, "version": self.version, "sha256": self.sha256,
@@ -115,7 +121,9 @@ def parse(raw: bytes, file: str = SIM_FILE.name) -> Calibration:
     for key in ("date", "rule", "warning"):
         if not isinstance(data[key], str) or not data[key]:
             _fail(where, f"{key} must be a non-empty string")
-    _keys(where + ".analyser", data["analyser"], ("method", "git_commit", "working_tree_dirty"))
+    analyser = _keys(where + ".analyser", data["analyser"], ("method", "git_commit", "working_tree_dirty"))
+    if not isinstance(analyser["method"], str) or not analyser["method"]:
+        _fail(where + ".analyser.method", "must be a non-empty string")
     bias = _keys(where + ".bias_mm", data["bias_mm"], MEASUREMENTS)
     fit = _keys(where + ".fit", data["fit"], MEASUREMENTS)
     for name in MEASUREMENTS:
@@ -136,7 +144,7 @@ def parse(raw: bytes, file: str = SIM_FILE.name) -> Calibration:
         if not isinstance(case["case"], str) or not SHA256.match(str(case["part_bundle_sha256"])):
             _fail(f"{where}.cases[{index}]", "needs a case name and a 64-hex part_bundle_sha256")
     return Calibration(data["version"], data["source"], f"config/perception/{file}", hashlib.sha256(raw).hexdigest(),
-                       {name: float(bias[name]) for name in MEASUREMENTS})
+                       {name: float(bias[name]) for name in MEASUREMENTS}, analyser["method"])
 
 
 def load(path: Path | None = None) -> Calibration:
@@ -156,8 +164,10 @@ def not_applied(note: str, source: str | None = None, error: str | None = None) 
     return record
 
 
-def resolve(source: str, *, enabled: bool = True, path: Path | None = None) -> tuple[Calibration | None, dict]:
-    """(the calibration to apply or None, the record of what was done) for a capture of this source."""
+def resolve(source: str, *, enabled: bool = True, path: Path | None = None,
+            method: str | None = None) -> tuple[Calibration | None, dict]:
+    """(the calibration to apply or None, the record of what was done) for a capture of this source. With `method`
+    (the analyser's), a file fitted on another method is not applied, and the record says so."""
     if source != "sim":
         return None, not_applied(NO_ROBOT_NOTE, source)
     if not enabled:
@@ -168,4 +178,9 @@ def resolve(source: str, *, enabled: bool = True, path: Path | None = None) -> t
     except CalibrationError as exc:
         return None, not_applied("the sim measurement calibration file is missing or invalid: values uncorrected "
                                  "(not skipped silently)", source, str(exc))
+    if method is not None and calibration.method != method:
+        return None, not_applied("the sim measurement calibration was fitted for another analyser method: values "
+                                 "uncorrected (not skipped silently)", source,
+                                 f"{calibration.file} was fitted on {calibration.method!r}; this analyser is "
+                                 f"{method!r}")
     return calibration, calibration.record()
