@@ -42,8 +42,9 @@ is still reasoner_invalid. When E commits, F is the AI's answer: E's own disposi
 disagreement between two committed dispositions is not a veto. In D and F, E's twin gate (R9) checks the AI's
 destination.
 
-The prompt is config/disposition/prompt_v*.md followed by the specification's designs and tolerances. It has not been
-tuned against any case, and must not be until the split is frozen (#80 gate 1).
+The prompt is config/disposition/prompt_v*.md followed by the specification's designs and tolerances; prompt_v2 by
+default (docs/REASONER_PROMPT.md). Neither version has been run against or tuned on any case, and none may be until
+the split is frozen (#80 gate 1).
 
 No motion and no SDK. The only network use is AnthropicProvider.complete().
 """
@@ -66,7 +67,9 @@ from reachy_ai.reasoner.store import DecisionStore
 LOG = logging.getLogger(__name__)
 
 AI_CONFIGURATIONS = ("C", "D", "F")
-PROMPT_FILE = "prompt_v1.md"
+#: The default prompt (#83, Opus review 2026-11-29). prompt_v1.md stays unchanged, so the decisions made with it
+#: keep a hash that resolves.
+PROMPT_FILE = "prompt_v2.md"
 
 ENABLE_ENV = "REACHY_AI_REASONER"
 MODEL_ENV = "REACHY_AI_REASONER_MODEL"

@@ -163,7 +163,7 @@ def test_by_default_the_ai_reasoner_is_off_and_the_state_writes_nothing(make_vie
     assert state["learning"] is False and state["awaiting_rating"] == []
     assert state["required_adjudication_fields"] == list(s.REQUIRED_ADJUDICATION_FIELDS)
     assert state["appendix_a_fields"] == list(c.APPENDIX_A_FIELDS)
-    for kind, name in (("spec", "spec_v2.yaml"), ("rules", "rules_v3.yaml"), ("prompt", "prompt_v1.md"),
+    for kind, name in (("spec", "spec_v2.yaml"), ("rules", "rules_v3.yaml"), ("prompt", "prompt_v2.md"),
                        ("split", "split_v0.yaml")):
         entry = state["policy"][kind]
         assert entry["file"] == name and entry["version"] == Path(name).stem
@@ -236,7 +236,7 @@ def test_an_ai_decision_keeps_the_raw_reply_and_does_not_show_the_models_words(v
     assert "MODEL-PROSE" not in json.dumps(body)
     assert "MODEL-PROSE" not in json.dumps(viewer.get(f"/api/disposition/decisions/{body['decision_id']}").json())
     assert set(body["policy_files"]) == {"spec", "rules", "split", "prompt"}
-    prompt_sha = hashlib.sha256((POLICY_DIR / "prompt_v1.md").read_bytes()).hexdigest()
+    prompt_sha = hashlib.sha256((POLICY_DIR / "prompt_v2.md").read_bytes()).hexdigest()
     assert body["decision"]["policy"]["prompt_sha256"] == prompt_sha and body["decision"]["model_id"] == "model-stub"
     (row,) = stored(viewer, "SELECT decision_json FROM decisions")
     assert "MODEL-PROSE" in row["decision_json"]
@@ -519,7 +519,7 @@ def test_a_committed_version_can_be_chosen_and_is_what_decisions_record(make_vie
 def test_editing_the_active_file_is_the_other_update_path(make_viewer, policy_repo):
     viewer = make_viewer(policy_dir=policy_repo)
     first = decide(viewer, "C", case_data=case("one")).json()
-    (policy_repo / "prompt_v1.md").write_text((policy_repo / "prompt_v1.md").read_text() + "\nEdited.\n")
+    (policy_repo / "prompt_v2.md").write_text((policy_repo / "prompt_v2.md").read_text() + "\nEdited.\n")
     second = decide(viewer, "C", case_data=case("two")).json()
     assert second["decision"]["policy"]["prompt_sha256"] != first["decision"]["policy"]["prompt_sha256"]
     assert second["policy_files"]["prompt"]["state"] == "modified"
@@ -529,22 +529,23 @@ def test_editing_the_active_file_is_the_other_update_path(make_viewer, policy_re
 
 def test_only_committed_listed_and_loadable_versions_can_be_chosen(make_viewer, policy_repo):
     viewer = make_viewer(policy_dir=policy_repo)
-    (policy_repo / "prompt_v2.md").write_text("A second prompt.\n")
+    (policy_repo / "prompt_v3.md").write_text("A third prompt.\n")
     (policy_repo / "rules_v1.yaml").write_text((policy_repo / "rules_v1.yaml").read_text() + "\n# edited\n")
-    for files, phrase in (({"prompt": "prompt_v2.md"}, "untracked"), ({"rules": "rules_v1.yaml"}, "modified")):
+    for files, phrase in (({"prompt": "prompt_v3.md"}, "untracked"), ({"rules": "rules_v1.yaml"}, "modified")):
         response = choose(viewer, **files)
         assert response.status_code == 409 and phrase in response.json()["detail"]
     (policy_repo / "spec_v3.yaml").write_text("version: spec_v3\n")
-    git(policy_repo, "add", "prompt_v2.md", "spec_v3.yaml")
+    git(policy_repo, "add", "prompt_v3.md", "spec_v3.yaml")
     git(policy_repo, "commit", "-qm", "more")
-    broken = choose(viewer, prompt="prompt_v2.md", spec="spec_v3.yaml")
+    broken = choose(viewer, prompt="prompt_v3.md", spec="spec_v3.yaml")
     assert broken.status_code == 422 and "Not applied" in broken.json()["detail"]
     for files in ({"rules": "../disposition/rules_v2.yaml"}, {"rules": "spec_v1.yaml"}, {"model": "x"}):
         assert choose(viewer, **files).status_code == 422
     state = viewer.get("/api/disposition/state").json()
     assert {k: v["file"] for k, v in state["policy"].items()} == {
-        "spec": "spec_v2.yaml", "rules": "rules_v3.yaml", "prompt": "prompt_v1.md", "split": "split_v0.yaml"}
-    assert choose(viewer, prompt="prompt_v2.md").json()["policy"]["prompt"]["version"] == "prompt_v2"
+        "spec": "spec_v2.yaml", "rules": "rules_v3.yaml", "prompt": "prompt_v2.md", "split": "split_v0.yaml"}
+    assert choose(viewer, prompt="prompt_v3.md").json()["policy"]["prompt"]["version"] == "prompt_v3"
+    assert choose(viewer, prompt="prompt_v1.md").json()["policy"]["prompt"]["version"] == "prompt_v1"
 
 
 def test_outside_a_git_checkout_the_commit_state_is_unknown(tmp_path, monkeypatch):
