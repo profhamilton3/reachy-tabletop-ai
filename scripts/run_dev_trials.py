@@ -34,6 +34,9 @@ with reobservation_count + 1, at most rules.max_reobservations (2) of them. The 
 A re-look of a blurred look is sharp when the focus lock would refocus, that is when the render's board sharpness is
 under REFOCUS_SHARE of the sharp render's; otherwise it keeps the blur. The sim is deterministic, so a re-look from
 the same pose is the same frames.
+From the sweep poses the grid finder does not find the empty board at zoom IN; the analyser then derives the IN
+board pose from zoom OUT's at the same head pose (owner, 2026-11-29; part_perception.derived_pose). Each look records
+which path gave it (`board_pose_path_in` in looks.json; per head pose in summary.json's meta).
 
 CORRECT ANSWERS, one per look, from the RENDER's ground truth and sim truth, never the policy's judgement (owner,
 2026-11-28; `look_reference`):
@@ -121,7 +124,8 @@ class Look:
     def to_dict(self) -> dict:
         return {"index": self.index, "pose": self.pose, "blur": self.blur, "request_id": self.request.request_id,
                 "bundle_sha256": self.row["part_bundle_sha256"], "reference": self.reference, "label": self.label,
-                "relook_named": self.named,
+                "relook_named": self.named, "measured_at": self.row["details"].get("measured_at"),
+                "board_pose_path_in": board_pose_path_in(self.row),
                 "observed": {k: self.row["observation"][k] for k in ("kind", "height_mm", "width_mm", "hole",
                                                                      "orientation")},
                 "flags": sorted(self.request.observation.sufficiency.raised())}  # as the request has them
@@ -142,6 +146,13 @@ class Entry:
     @property
     def spec_part(self) -> bool:
         return self.piece is None
+
+
+def board_pose_path_in(row: dict) -> str:
+    """Which path gave the look's board pose at zoom IN (part_perception: the grid finder's, or zoom OUT's carried
+    over), "none" when neither did, or "mixed" when the eyes differ."""
+    paths = set(((row["details"].get("levels") or {}).get("IN") or {}).get("board_pose_path", {}).values())
+    return "none" if not paths else paths.pop() if len(paths) == 1 else "mixed"
 
 
 def condition_of(row: dict) -> str:
@@ -720,6 +731,17 @@ def markdown(result: dict) -> str:
 
 # ---------------------------------------------------------------- main
 
+def board_pose_paths(renders: Renders) -> dict:
+    """head pose -> board_pose_path_in -> looks analysed (each render and blur once)."""
+    out: dict = {}
+    for (folder, _), row in sorted(renders.rows.items()):
+        pose = renders.case(folder).get("head_pose", FIRST_POSE)
+        line = out.setdefault(pose, {})
+        path = board_pose_path_in(row)
+        line[path] = line.get(path, 0) + 1
+    return out
+
+
 def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
@@ -766,6 +788,7 @@ def main(argv=None) -> int:
             "ground_truth": {"occluded_share": OCCLUDED_SHARE, "focus_check_scale": focus.VERIFY_SHARE,
                              "refocus_share": REFOCUS_SHARE, "sweep": SWEEP},
             "first_looks": len(keys), "looks_analysed": len(renders.rows), "cases": len(entries),
+            "board_pose_path_in": board_pose_paths(renders),
             "requests": sum(len(e.looks) for e in entries),
             "cases_by_condition": {k: sum(e.condition == k for e in entries) for k in CONDITIONS},
             "not_run": NOT_RUN, "store": str(out / "decisions.sqlite"), "csv": str(out / "decisions.csv")}
