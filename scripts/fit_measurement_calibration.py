@@ -1,7 +1,7 @@
 """Fit the sim measurement calibration (#84): one additive bias per measurement, from DEVELOPMENT sim cases.
 
     python3 scripts/fit_measurement_calibration.py --cases <dir>
-        --out config/perception/measurement_calibration_sim_v1.yaml
+        --out config/perception/measurement_calibration_sim_v2.yaml [--version sim_v2]
 
 Reuses the grader's functions (scripts/grade_part_perception.py): each case is built into its offline bundle (a
 deterministic SHA-256), analysed WITHOUT the calibration, and compared with the simulator's truth.v1.
@@ -30,6 +30,7 @@ from reachy_ai.perception import part_perception as pp  # noqa: E402
 SCENES = ("black", "random2026", "random7")
 SETS = ("upright", "yaw")
 DATE = "2026-11-28"
+VERSION = "sim_v2"  # sim_v1 (silhouette-solid-fit.v1) stays in config/perception for its hash
 RULE = ("bias = the MEAN error (measured - truth) over the upright and yaw (turned) cases of the black, random2026 "
         "and random7 scenes (the family scene is excluded, as in the grader's convention), each measurement over "
         "the cases where it was measured (hole_diameter_mm: holed parts whose hole was read `present`). The "
@@ -68,9 +69,9 @@ def fit(rows: list) -> dict:
     return record
 
 
-def document(rows: list) -> dict:
+def document(rows: list, version: str = VERSION) -> dict:
     record = fit(rows)
-    return {"schema_version": mcal.SCHEMA_VERSION, "version": "sim_v1", "source": "sim", "provisional": True,
+    return {"schema_version": mcal.SCHEMA_VERSION, "version": version, "source": "sim", "provisional": True,
             "date": DATE, "rule": RULE, "warning": WARNING,
             "analyser": {"method": pp.METHOD, "git_commit": git("rev-parse", "HEAD"),
                          "working_tree_dirty": bool(git("status", "--porcelain", "--untracked-files=no"))},
@@ -86,10 +87,11 @@ def main(argv=None) -> int:
     ap.add_argument("--cases", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--version", default=VERSION)
     args = ap.parse_args(argv)
     jobs = grader.make_jobs(args.cases, calibrate=False, variants=SCENES, sets=SETS, blurred=False)
     rows = grader.run_jobs(jobs, args.workers)
-    doc = document(rows)
+    doc = document(rows, args.version)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("# Sim measurement calibration (#84). Written by scripts/fit_measurement_calibration.py; do "
                         "not edit by hand.\n" + yaml.safe_dump(doc, sort_keys=False, width=110))

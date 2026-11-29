@@ -49,6 +49,10 @@ MIN_CORNERS = 16             # four whole squares
 
 DIFF_THRESHOLD = 24.0        # gray levels (largest channel) that count as changed
 CONTOUR_SEARCH_PX = 4.0      # the edge is refined this far either side of the mask's contour
+EDGE_MARGIN_PX = 1.5         # the gradient's profile reaches this much further, for its slope and parabola
+#: Where an outline point is put (owner, 2026-11-28, #84): at the maximum of the brightness gradient across the edge
+#: (the gradient of the largest channel difference against the empty board), sub-pixel. No fixed level.
+EDGE_METHOD = "gradient-max.v1"
 MIN_STEP = 20.0              # a contour point needs this much inside-outside difference to be used
 MIN_CONTOUR_POINTS = 24
 #: A cast shadow: every channel dimmed by about the same, modest factor, on a bright reference pixel.
@@ -283,8 +287,9 @@ def find_silhouette(reference: np.ndarray, current: np.ndarray, region: np.ndarr
 
     `outline_offset_px` moves every refined point outward by that much (used to measure how much the fit depends on
     where the edge is put)."""
-    diff = channel_difference(reference, current)
-    diff[shadow_mask(reference, current)] = 0.0
+    raw = channel_difference(reference, current)
+    diff = raw.copy()
+    diff[shadow_mask(reference, current)] = 0.0  # finds the blob; the edge's gradient is taken on `raw`
     changed = (diff > threshold).astype(np.uint8)
     changed = cv2.morphologyEx(changed, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     changed = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
@@ -301,7 +306,7 @@ def find_silhouette(reference: np.ndarray, current: np.ndarray, region: np.ndarr
     cv2.drawContours(filled, [contour], -1, 1, thickness=cv2.FILLED)  # a see-through bore is part of the outline
     x, y, w, h = cv2.boundingRect(contour)
     touches = x <= 1 or y <= 1 or x + w >= diff.shape[1] - 1 or y + h >= diff.shape[0] - 1
-    points, widths = _refine(diff, contour.reshape(-1, 2).astype(float), filled)
+    points, widths = _refine(diff, contour.reshape(-1, 2).astype(float), filled, raw)
     if len(points) < MIN_CONTOUR_POINTS:
         return None
     centre = points.mean(axis=0)
@@ -339,10 +344,40 @@ def _hidden(reference: np.ndarray, current: np.ndarray, points: np.ndarray, outw
     return (brightest(reference, beyond) < DARK_LEVEL) & (brightest(current, within) < DARK_LEVEL)
 
 
-def _refine(diff: np.ndarray, contour: np.ndarray, filled: np.ndarray):
-    """Each contour point moved along the outline's normal to where the difference falls to half its inside level.
+def _edge_peak(row: np.ndarray, offsets: np.ndarray, step: float) -> float | None:
+    """The sub-pixel offset of the steepest fall of `row` (inside to outside), or None.
 
-    The reference cancels the board's own edges, so a tape line cannot pull the outline."""
+    The gradient is the change over one pixel, row(s - 0.5) - row(s + 0.5), sampled every `step`. Its largest
+    value, anywhere at least EDGE_MARGIN_PX from the ends of the profile, is refined by a parabola through it and
+    the samples one pixel either side (on a blurred step that is unbiased to about 0.1 px). It needs no level: a
+    dimmer, brighter or softer edge is placed at the same point, the inflection of its own profile. The search spans
+    both sides of the mask's contour, because the threshold mask lies outside a soft edge by up to about 2.5 px."""
+    k = max(int(round(0.5 / step)), 1)
+    padded = np.pad(row, k, mode="edge")
+    slope = padded[:-2 * k] - padded[2 * k:]
+    n = 2 * k  # one pixel, in samples
+    searched = (offsets >= offsets[0] + EDGE_MARGIN_PX) & (offsets <= offsets[-1] - EDGE_MARGIN_PX)
+    if not searched.any():
+        return None
+    j = int(np.argmax(np.where(searched, slope, -np.inf)))
+    if slope[j] <= 0:
+        return None
+    a, b, c = float(slope[j - n]), float(slope[j]), float(slope[j + n])
+    curvature = a - 2 * b + c
+    shift = 0.0 if curvature >= 0 else 0.5 * (a - c) / curvature
+    return float(offsets[j] + np.clip(shift, -1.0, 1.0) * n * step)
+
+
+def _refine(diff: np.ndarray, contour: np.ndarray, filled: np.ndarray, edge_signal: np.ndarray | None = None):
+    """Each contour point moved along the outline's normal to the maximum of the difference's gradient there
+    (sub-pixel; EDGE_METHOD). The 25-75 % crossings still give the edge's width (the `blurred` flag).
+
+    The reference cancels the board's own edges, so a tape line cannot pull the outline. The gradient is taken on
+    `edge_signal`, the difference BEFORE shadow pixels are zeroed (default: `diff`): the outer tail of a part's own
+    edge also looks like the board evenly dimmed, and zeroing it makes a cliff, outside the edge, that the gradient
+    would find instead. Until 2026-11-28 the point was put where the (shadow-zeroed) difference fell to half of its
+    median 2 to 4 px inside; on a soft edge that inside median still sits on the ramp, so the half level was low and
+    the point landed outside the edge (#84: bright cylinders read wide)."""
     n = len(contour)
     span = 4
     tangent = np.roll(contour, -span, axis=0) - np.roll(contour, span, axis=0)
@@ -354,13 +389,18 @@ def _refine(diff: np.ndarray, contour: np.ndarray, filled: np.ndarray):
                                np.clip(probe[:, 0], 0, inside_width - 1)].sum()
     if outward_is_inside > n / 2:
         normal = -normal
-    offsets = np.arange(-CONTOUR_SEARCH_PX, CONTOUR_SEARCH_PX + 0.25, 0.25, dtype=np.float32)
-    xs = (contour[:, 0:1] + normal[:, 0:1] * offsets[None, :]).astype(np.float32)
-    ys = (contour[:, 1:2] + normal[:, 1:2] * offsets[None, :]).astype(np.float32)
-    profile = cv2.remap(diff, xs, ys, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    reach = CONTOUR_SEARCH_PX + EDGE_MARGIN_PX
+    wide = np.arange(-reach, reach + 0.25, 0.25, dtype=np.float32)
+    xs = (contour[:, 0:1] + normal[:, 0:1] * wide[None, :]).astype(np.float32)
+    ys = (contour[:, 1:2] + normal[:, 1:2] * wide[None, :]).astype(np.float32)
+    profiles = cv2.remap(diff, xs, ys, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    signal = profiles if edge_signal is None else cv2.remap(edge_signal, xs, ys, cv2.INTER_LINEAR,
+                                                            borderMode=cv2.BORDER_REPLICATE)
+    middle = np.abs(wide) <= CONTOUR_SEARCH_PX + 1e-6
+    offsets = wide[middle]
     points, widths = [], []
     for i in range(0, n, 2):
-        row = profile[i]
+        row = profiles[i][middle]
         inside = float(np.median(row[offsets <= -2.0]))
         outside = float(np.median(row[offsets >= 2.0]))
         if inside - outside < MIN_STEP:
@@ -377,10 +417,12 @@ def _refine(diff: np.ndarray, contour: np.ndarray, filled: np.ndarray):
                 return None
             return float(offsets[j - 1] + (a - level) / max(a - b, 1e-6) * 0.25)
 
-        half = crossing(outside + 0.5 * (inside - outside))
-        if half is None:
+        if crossing(outside + 0.5 * (inside - outside)) is None:  # no fall through the middle: no edge here
             continue
-        points.append(contour[i] + normal[i] * half)
+        peak = _edge_peak(signal[i], wide, 0.25)
+        if peak is None:
+            continue
+        points.append(contour[i] + normal[i] * peak)
         high, low = crossing(outside + 0.75 * (inside - outside)), crossing(outside + 0.25 * (inside - outside))
         if high is not None and low is not None:
             widths.append(low - high)

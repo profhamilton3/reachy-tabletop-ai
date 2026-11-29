@@ -46,7 +46,9 @@ from reachy_ai.perception import part_colour, part_hole
 from reachy_ai.perception import part_geometry as pg
 from reachy_ai.reasoner import contract as c
 
-METHOD = "silhouette-solid-fit.v1"
+#: v2 (2026-11-28, #84): outline points at the maximum of the brightness gradient (part_geometry.EDGE_METHOD); v1
+#: put them at half of the inside level.
+METHOD = "silhouette-solid-fit.v2"
 LEVELS = ("IN", "OUT")                 # in order of preference for measuring
 NECK_JOINTS = ("neck_roll", "neck_pitch", "neck_yaw")
 
@@ -560,7 +562,8 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
     height_mm = None if fit is None else round(fit.height_m * 1000, 2)
     width_mm = None if fit is None else round(width_m(fit) * 1000, 2)
     hole_mm = hole.diameter_mm if hole.state == "present" else None
-    calibration, record = mcal.resolve(details["source"], enabled=measurement_calibration, path=calibration_file)
+    calibration, record = mcal.resolve(details["source"], enabled=measurement_calibration, path=calibration_file,
+                                     method=METHOD)
     hole_record = hole.to_dict()
     if calibration is not None:
         if fit is None or orientation != "upright":
