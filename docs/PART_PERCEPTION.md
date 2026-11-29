@@ -564,3 +564,11 @@ built, the decision is exactly as before.
   limit. On the marked spot r2c2 the PART parts do not reach the tape.
 - **Real black PLA** under lab light, a pale part on the white board, and real shadows are untested. The sim has no
   auto-exposure and no noise.
+- **Known limitation: bright cylinders read wide (the colour width gap).** On the sim, upright green and yellow
+  cylinders read **0.36 mm wider** than black ones (v2 analyser; v1: 0.37). It is not the fit (see "Robust solid
+  fit": the fit holds still under noise and the gap stays). It most likely comes from where the outline's edge is put
+  on a softer, brighter-sided edge, but that is not proven. The sim calibration's width bias (+0.202 mm, one value
+  for every colour) absorbs the mean of it, not the colour dependence. A straddle is a re-look, never a wrong
+  decision, and no decision on the development set differs from the spec. **Revisit with robot images:** the real
+  lens, real PLA and lab light will change the edges, so a fix tuned to the sim's renders would not carry over. Left
+  as it is until then (owner, 2026-11-28).
