@@ -297,6 +297,64 @@ No decision, before or after, differs from the spec. Three looks moved the other
 `remeasure` (the spec's disposition for that design is reject; not a wrong decision): family, random2026 and random7
 `up_210_r2c3`. The eight yaw (turned) looks per scene stay at 0 decided (remeasure) before and after.
 
+#### Leave-one-scene-out (owner, 2026-11-28)
+
+The "after" above is in-sample: three of its four scenes were fitted on. **Leave-one-scene-out** fits the same rule
+(the mean error over upright and yaw cases) on three scenes and scores the fourth, so no scene is scored with a bias
+that saw it. Three of the four folds therefore include family in their fit, which the shipped file never does; the
+family fold is exactly the shipped fit. The shipped file is unchanged (still fitted on black, random2026 and random7).
+
+```sh
+python scripts/grade_part_perception.py --cases <dir> --no-calibration --json uncorrected.json
+python scripts/score_calibration_loso.py --rows uncorrected.json [--json loso.json]
+```
+
+The scorer reads the grader's uncorrected rows (one analysis per case) and applies each fold's bias exactly as
+`analyse` does (corrected = round(measured − bias, 2), upright measured parts only); no flag or bound depends on the
+correction, so no case is analysed again. It refuses rows graded with the calibration on. Its in-sample column
+reproduces the counts above exactly.
+
+Analyser `silhouette-solid-fit.v1` (half-level edges, main at 15a1e08), calibration `sim_v1`, offline renders at
+reachy-1-2-sim `c46f4e4`. Configuration E (spec_v2 + rules_v3), decided of the 72 upright looks; every decision in
+every column is the spec's `spec_disposition`:
+
+| scene | leave-one-out fold: fitted on | its bias h / w / hole (mm) | uncorrected | in-sample (v1 file) | **leave-one-out** |
+|---|---|---|---|---|---|
+| black | family, random2026, random7 | −1.957 / +0.279 / +0.547 | 30 / 72 | 33 / 72 | **33 / 72** |
+| family | black, random2026, random7 | −1.971 / +0.230 / +0.478 | 20 / 72 | 24 / 72 | **24 / 72** |
+| random2026 | black, family, random7 | −1.983 / +0.236 / +0.482 | 17 / 72 | 27 / 72 | **28 / 72** |
+| random7 | black, family, random2026 | −1.986 / +0.248 / +0.488 | 17 / 72 | 23 / 72 | **23 / 72** |
+| all | | | 84 / 288 | 107 / 288 | **108 / 288** |
+
+The four folds' biases are within 0.03 mm (height), 0.05 (width) and 0.07 (hole) of one another, so the correction
+is a stable shift and not something fitted to the scene it is scored on: in-sample and leave-one-out differ by one
+look (random2026, one more decided). Error per scene, upright looks, mm, mean (the SD is the same in every column, the
+correction being a shift):
+
+| scene | measurement | uncorrected (± SD, n) | in-sample | leave-one-out |
+|---|---|---|---|---|
+| black | height | −2.02 ± 0.98 (72) | −0.05 | −0.06 |
+| black | width | +0.16 ± 0.39 (72) | −0.07 | −0.12 |
+| black | hole diameter | +0.36 ± 0.42 (36) | −0.12 | −0.19 |
+| family | height | −1.94 ± 1.18 (72) | +0.03 | +0.03 |
+| family | width | +0.30 ± 0.39 (72) | +0.07 | +0.07 |
+| family | hole diameter | +0.56 ± 0.16 (36) | +0.08 | +0.08 |
+| random2026 | height | −1.90 ± 1.09 (72) | +0.07 | +0.08 |
+| random2026 | width | +0.28 ± 0.39 (72) | +0.05 | +0.04 |
+| random2026 | hole diameter | +0.54 ± 0.17 (36) | +0.06 | +0.06 |
+| random7 | height | −1.93 ± 1.41 (72) | +0.04 | +0.06 |
+| random7 | width | +0.26 ± 0.46 (72) | +0.03 | +0.01 |
+| random7 | hole diameter | +0.54 ± 0.19 (36) | +0.06 | +0.05 |
+
+Still development numbers: the analyser's thresholds and bound floors were set on these same scenes, so
+leave-one-scene-out tests the calibration, not the analyser. No `split_v0` held-out combination was rendered.
+
+**Left out on purpose: the shadow-mask edge fix.** The shadow mask also zeroes the outer tail of a part's own edge
+(it looks like the board evenly dimmed), which makes a cliff about 0.5 to 1 px outside the edge. Taking the
+half-level crossing on the difference before that zeroing was tried with these half-level edges. Under ±1 grey-level
+noise on every frame (20 seeds) it made black_221 less repeatable (height SD 1.15 → 1.48 mm, width SD 0.26 → 0.33)
+and moved black_120_turned's height by −2.85 mm, outside its golden's 1 mm. So it is not applied.
+
 ## Into a perceived scene (#101)
 
 `perception/part_scene_adapter.py` turns one analysed part run, the session's empty-board reference and the
