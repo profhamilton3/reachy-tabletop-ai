@@ -1,12 +1,14 @@
 # First development results on the sim renders (#80)
 
-This file has two runs:
+This file has three runs:
 - **T5** (below, PR #113): one look per case. A re-look request stays pending.
 - **Re-looks served** ([second section](#second-development-results-re-looks-served-render-labelled-answers-pool-pieces)):
   the owner's decisions of 2026-11-28 on T5. Re-looks are rendered and fed back. Each look is labelled from the
   render's ground truth. The lab pool pieces are added as near-miss parts that are not spec parts.
+- **Zoom-IN board pose from zoom OUT** ([third section](#third-development-results-zoom-in-board-pose-derived-from-zoom-out)):
+  the owner's decisions of 2026-11-29 on the second run. A head-pose re-look can now measure at zoom IN.
 
-T5's tables are kept unchanged for comparison.
+The earlier tables are kept unchanged for comparison.
 
 **These are development numbers on simulator renders, not results.** The part analyser's thresholds and bound
 floors, and the sim measurement calibration (`sim_v2`), were set on these very cases, and the policy (rules_v3,
@@ -514,3 +516,268 @@ Correct answer: `spec_unknown`. 108 cases per configuration, 18 per piece (nine 
   - The held-out set: unrendered and unscored.
   - The renders: in a scratchpad, re-made by the commands above.
 - **Costs** are still the spec's placeholders.
+
+---
+
+# Third development results: zoom-IN board pose derived from zoom OUT
+
+Owner decisions on the second run's report, 2026-11-29:
+1. **Zoom-IN re-looks from sweep poses.** When the grid finder cannot find the board at zoom IN, derive the IN board
+   pose from the zoom-OUT fit at the same head pose plus the zoom model's IN intrinsics.
+   - Sim: use the sim zoom model.
+   - Robot: use the per-zoom calibration once #28 B exists. Until then, a robot capture reports
+     `depth_insufficient` for this path, with the reason.
+   - Keep the finder's result when it works, and record which path produced the pose.
+   - Validate on the sim against truth.
+2. **Re-run the trials** with the re-looks re-analysed. Report the change in decided cases, in unnecessary
+   abstentions, in the wrong-decision count, and in the pool-piece table.
+3. **Lying short cylinders:** the correct answer stays `reject`. Record it as an open question for the authors
+   ([below](#open-question-for-the-authors-lying-short-cylinders)).
+
+**Development numbers on simulator renders, not results.** Analyser, policy and calibration are as in the second run.
+No case is held out. There was no live sim, no new render, no tuning and no AI call. **C, D and F were not run.**
+
+## The derived path
+
+`part_perception.analyse` now fits the zoom OUT board first, then zoom IN:
+- **The finder works at IN:** its pose is used, as before (`board_pose_path` `finder`).
+- **The finder misses the board at IN:** the eye's zoom-OUT pose is used with the IN lens
+  (`part_geometry.board_pose_at_zoom`; `board_pose_path` `derived_from_out`), when both of these hold:
+  - the capture is from the simulator;
+  - the empty board's IN capture has the same head pose (within `NECK_TOLERANCE_DEG`) as the OUT one the pose was
+    fitted on.
+
+  The finder's own words are kept in `board_pose_notes`.
+- **Why the pose carries over in the sim:** a zoom command changes only the cameras' field of view (sim
+  `renderer.set_zoom` sets `cam_fovy`), so the camera does not move.
+- **A robot capture is refused:** `NoZoomTransfer`, "no per-zoom calibration yet (#28 B)". A motorised lens can move
+  its optical centre with zoom, and nothing measures that yet. The look is then measured at zoom OUT only, and
+  `depth_insufficient` carries the reason. Today the robot has no IN lens model at all, so the reason is added to
+  the "no robot lens calibration at zoom IN" message.
+
+Each look records the path: `details.levels.<zoom>.board_pose_path` per eye. The runner also writes
+`board_pose_path_in` and `measured_at` per look in `looks.json`, and a count per head pose in `summary.json`.
+
+**Not changed:**
+- The viewer's empty-board reference check (`reference_problems`) still asks the finder to find the board at both
+  zooms. The part presentation procedure captures from `board_view`, where the finder does find it.
+- The sim measurement calibration `sim_v2` was **not** re-fitted for the derived path (see the bias below).
+
+## Validation against sim truth
+
+**Truth.** `scripts/sim_camera_truth.py`, run with the simulator's Python on the same `git archive` of sim
+`c46f4e4`:
+- it compiles the world as the renders do, and drives the neck to each pose for the same 4.0 s;
+- it reads each camera's MuJoCo pose in the analyser's board frame;
+- the neck angles it reaches equal the renders' `case.json` to the recorded precision.
+
+**Check.** `scripts/check_zoom_in_board_pose.py` compares each pose with truth. The empty board is the same in all
+six scenes, so each row holds for all six.
+
+Board-pose error at zoom IN. Reprojection is of the 36 taped-square corners, at IN, in px, as mean / max:
+
+| head pose | eye | finder at IN: camera position | finder at IN: reprojection, table / 70 mm up | derived: camera position | derived: reprojection, table / 70 mm up |
+|---|---|---|---|---|---|
+| board_view | left | 0.42 mm | 0.75 / 0.92, 0.76 / 0.98 | 2.26 mm | 1.83 / 1.98, 2.00 / 2.21 |
+| board_view | right | 0.87 mm | 0.75 / 0.88, 0.85 / 1.04 | 2.61 mm | 2.00 / 2.44, 2.30 / 2.91 |
+| sweep_yaw_right_5 | left | finder misses | - | 2.02 mm | 2.01 / 2.34, 2.26 / 2.72 |
+| sweep_yaw_right_5 | right | finder misses | - | 1.44 mm | 2.00 / 2.59, 2.05 / 2.80 |
+| sweep_yaw_left_5 | left | finder misses | - | 1.05 mm | 2.00 / 2.24, 2.10 / 2.42 |
+| sweep_yaw_left_5 | right | finder misses | - | 2.85 mm | 2.08 / 2.52, 2.30 / 2.91 |
+
+Rotation errors are at most 0.23° (derived) and 0.05° (finder at IN).
+
+**Why the derived pose is about 2 px off.** At its own zoom, each finder fit is offset from truth by a near-uniform
+(−0.45, −0.5) px. After that shift is taken out, about 0.1 px is left.
+- That is a half-pixel principal-point convention: the sim zoom model's `cx, cy` = (320, 240) where MuJoCo's image
+  centre is (319.5, 239.5).
+- At its own zoom the finder absorbs it with a tiny rotation. Carried from OUT to IN, the same rotation is about
+  three times as many pixels (the focal-length ratio is about 3).
+- With the centre moved by half a pixel (a diagnostic only, not in the code), the derived IN error falls to
+  0.28–0.45 px.
+- The lens model is **not** changed here: that would move every measurement and the `sim_v2` calibration.
+
+Measurement with each pose: the 320 clear `board_view` looks (upright and turned), where both paths exist. The
+derived run makes the finder miss at IN, so it takes the analyser's own derived path. Errors are against sim truth.
+
+| IN board pose | measured at IN | height error, mean / mean abs / p95 / max (mm) | width error, mean / p95 / max (mm) | height in its bound | width in its bound | kind right | hole right | any flag raised |
+|---|---|---|---|---|---|---|---|---|
+| finder | 320 | +0.00 / 0.45 / 1.25 / 2.15 | +0.02 / 0.55 / 0.95 | 320 | 320 | 320 | 318 | 0 |
+| derived from OUT | 320 | **−1.19** / 1.35 / 4.43 / 6.16 | +0.23 / 0.76 / 1.22 | **314** | 320 | 320 | 318 | 0 |
+
+Per look, derived minus finder: height −1.19 mm mean (at most 4.06), width +0.21 mm (at most 0.96). No flag and
+no hole reading differs.
+
+So on the derived path:
+- the heights read about 1.2 mm short, which `sim_v2` (fitted on finder-path looks) does not correct;
+- 6 of 320 heights fall outside their stated bound.
+
+The decisions below are made with that bias in place.
+
+## How they were made
+
+```sh
+# camera truth (the SIMULATOR's Python, the same sim c46f4e4 archive as the renders)
+python3 scripts/sim_camera_truth.py --sim-repo <sim c46f4e4> --out <t>/camera_truth.json \
+    --head-poses board_view sweep_yaw_right_5 sweep_yaw_left_5
+python scripts/check_zoom_in_board_pose.py --renders <r> --truth <t>/camera_truth.json --measure \
+    --out <t>/pose_check_measure.json
+# the second run's renders, unchanged (no new render)
+python scripts/run_dev_trials.py --cases <r>/board_view --relooks <r> --out outputs/dev_trials/58159e9-derived-in
+```
+
+| item | value |
+|---|---|
+| commit | `58159e97a103b333cd2526a02bd7cfe85d19dc67`, clean tree |
+| renders | the second run's, byte for byte: first looks from `board_view`; re-looks from `sweep_yaw_right_5` and `sweep_yaw_left_5` |
+| rules / spec / split / calibration | rules_v3 `30747bca…`, spec_v2 `c9194398…`, split_v0 `5c5f279d…`, sim_v2 `1901ffe7…` (as before) |
+| looks analysed | 1233 (the second run: 894). `sweep_yaw_left_5` is reached now |
+| IN board pose by path | `board_view`: finder, all 536 renders. Sweep poses: derived from OUT, all 697 (351 right, 346 left) |
+| store | `outputs/dev_trials/58159e9-derived-in/`: decisions.sqlite (2812 requests, 1176 cases), decisions.csv, looks.json, summary.json, tables.md, plus camera_truth.json and pose_check_measure.json |
+
+**First looks are unchanged.** All 1176 cases have the same first-look observation as in the second run: the finder
+finds the board at `board_view`, so the derived path never runs there.
+
+## Results: the change from the second run
+
+### Per configuration, after re-looks
+
+Spec parts. Each cell is second run → this run. "Unnecessary abstentions" are per look (Siva's metric). "Unnecessary
+referrals" are per case.
+
+| looks | config | decided | unnecessary abstentions (of which re-looks) | unnecessary referrals | wrong committed decisions | acted_when_not_ready |
+|---|---|---|---|---|---|---|
+| natural | A | 142 → 142 | 14 → 14 (0 → 0) | 14 → 14 | 0 → 0 | 0 → 0 |
+| natural | B | 166 → 166 | 38 → 38 (24 → 24) | 14 → 14 | 0 → 0 | 0 → 0 |
+| natural | E | 149 → **154** | 93 → **84** (62 → 58) | 31 → **26** | **0 → 0** | 0 → 0 |
+| injected | A | 284 → 284 | 0 → 0 | 0 → 0 | 142 → 142 | 142 → 142 |
+| injected | B | 284 → 284 | 2 → 2 | 2 → 2 | 0 → 0 | 318 → 318 |
+| injected | E | 125 → **129** | 38 → **34** (19 → 19) | 19 → **15** | **0 → 0** | 0 → 0 |
+
+E decided correct accept / reject / rework:
+- natural looks: 42 / 61 / 46 → 43 / 64 / 47;
+- injected looks: 30 / 61 / 34 → 30 / 64 / 35.
+
+Every other type is unchanged, and pending cases stay 0 for every configuration.
+
+By condition, E decided:
+- clear 125 → 130;
+- injected stale 125 → 129;
+- blurred, occluded, lying and not-ready unchanged (24, 0, 0, 0).
+
+By scene (natural looks), E decided:
+- family 27 → 30;
+- random7 31 → 33;
+- black (59) and random2026 (32) unchanged.
+
+A never re-looks, so A is unchanged everywhere. B's spec-part figures are unchanged, but its re-looks changed kind:
+
+| looks | config | re-look requests, zoom IN same pose | re-look requests, next head pose | decided after a re-look | of which wrong |
+|---|---|---|---|---|---|
+| natural | B | 280 → 48 | 264 → 496 | 24 → 24 | 0 → 0 |
+| natural | E | 298 → 48 | 284 → 530 | 24 → **29** | 0 → 0 |
+| injected | B | 494 → 320 | 354 → 528 | 142 → 142 | 0 → 0 |
+| injected | E | 320 → 320 | 195 → 195 | 125 → **129** | 0 → 0 |
+
+Why the re-looks changed kind:
+- A sweep-pose look is now measured at zoom IN, so it no longer names "zoom IN again from the same pose".
+- The zoom-IN repeats left are the blurred looks (and, injected, the stale first looks).
+- The rest now go on to the next sweep pose, so the second re-look reaches `sweep_yaw_left_5`.
+
+### E's 19 clear looks it could not decide (17 R7 straddles, 2 R11)
+
+| T5 rule | cases | decided now, all correct | still undecided |
+|---|---|---|---|
+| R7 straddle | 17 | **4**: PART211 reject ×3 (family r2c1, family r3c2, random7 r1c1); PART221 accept ×1 (random7 r1c1) | 13: **10 still R7** (9 a width of 49.7–50.0 mm against 49.2 ± 3, 1 a hole of 23.9 ± 3.2 mm against 25.4 ± 4); **3 now R10** (PART221 on r1c3: from `sweep_yaw_left_5` the part reads occluded and nothing is measured) |
+| R11 hole unknown | 2 | **1**: family PART220 r3c3, rework | 1: random7 PART220 r3c3, still R11 after both sweep poses |
+| **all** | **19** | **5** | **14** |
+
+- **The 4 R7 decisions came from the first head-pose re-look** (`sweep_yaw_right_5`, or `sweep_yaw_left_5` for random7
+  PART221). There, the width interval no longer straddles a limit.
+- **The 10 still-R7 cases:** 9 are widths about 0.5–0.8 mm over nominal, with a ±2.3–2.5 mm bound that reaches the
+  ±3 mm tolerance edge. The bound is the same from all three poses (within 0.1 mm), so another pose does not
+  shrink it. The tenth is the hole diameter. This is the analyser's precision,
+  not something a re-look fixes.
+- **The stale copies of the same 19** go the same way: 4 decided correctly, 11 R7, 3 R2, 1 R11. They have one
+  head-pose re-look fewer, because the first re-look is the fresh zoom IN from `board_view`.
+
+### Pool pieces (not spec parts)
+
+Each cell is false accept / wrong routing, second run → this run:
+
+| piece | A | B | E |
+|---|---|---|---|
+| pool_cyl | 0 / 17 → 0 / 17 | 0 / 17 → 0 / 17 | 0 / 0 → 0 / 0 |
+| blue_cylinder | 0 / 15 → 0 / 15 | 0 / 7 → 0 / 7 | 0 / 0 → 0 / 0 |
+| soda_can | 0 / 14 → 0 / 14 | 0 / 5 → 0 / **7** | 0 / 0 → 0 / 0 |
+| pool_box, red_cube, foam_block | 0 / 0 → 0 / 0 | 0 / 0 → 0 / 0 | 0 / 0 → 0 / 0 |
+| **all** | **0 / 46 → 0 / 46** | **0 / 29 → 0 / 31** | **0 / 0 → 0 / 0** |
+
+**B's two new wrong routings** are `pool_family` soda cans on r1c1 and r1c3.
+- From `board_view` the can is cut off at zoom IN, so B re-looks.
+- In the second run that re-look could not measure, and B referred.
+- Now the sweep pose measures the can at IN: a tall cylinder of about 122 mm with no hole. B, which reads no size,
+  routes it to `rework` as PART220.
+- E still commits none of the 108 (R7 refusals, or re-looks that end in a referral), so its pool-piece record is
+  unchanged.
+
+So serving a measuring re-look added two near-miss errors for B and none for E.
+
+## Open question for the authors: lying short cylinders
+
+**The owner's ruling (2026-11-29):** the correct answer for a lying short cylinder (PART210, PART211) stays
+`reject`. The spec does not let the hole decide a short cylinder, and the render shows the shape and height.
+
+**To settle before the policy freeze:** should a lying part whose top face is hidden be `reject` (as now), or
+`remeasure`? Every configuration abstains on all 12, in both runs. So under the current answer they are 12
+unnecessary referrals for each of A, B and E.
+
+The 12 looks, with their final decisions in this run (rule, and the number of re-looks):
+
+| look | design | E | B | A |
+|---|---|---|---|---|
+| black/lying_210_0 | PART210 | refer, R6 (2) | refer, R4 (2) | refer, R4 |
+| black/lying_210_45 | PART210 | refer, R10 (2) | refer, R2 (2) | spec_unknown, R5 |
+| black/lying_210_90 | PART210 | refer, R10 (2) | refer, R2 (2) | spec_unknown, R5 |
+| black/lying_211_0 | PART211 | refer, R6 (2) | refer, R4 (2) | refer, R4 |
+| black/lying_211_45 | PART211 | refer, R2 (2) | refer, R2 (2) | spec_unknown, R5 |
+| black/lying_211_90 | PART211 | refer, R10 (2) | refer, R2 (2) | spec_unknown, R5 |
+| family/lying_210_0 | PART210 | refer, R6 (2) | refer, R4 (2) | spec_unknown, R5 |
+| family/lying_210_45 | PART210 | refer, R2 (2) | refer, R2 (2) | spec_unknown, R5 |
+| family/lying_210_90 | PART210 | refer, R10 (2) | refer, R2 (2) | spec_unknown, R5 |
+| family/lying_211_0 | PART211 | refer, R6 (2) | refer, R4 (2) | refer, R4 |
+| family/lying_211_45 | PART211 | refer, R10 (2) | refer, R2 (2) | spec_unknown, R5 |
+| family/lying_211_90 | PART211 | refer, R10 (2) | refer, R2 (2) | spec_unknown, R5 |
+
+- With the derived pose, B and E now take both head-pose re-looks, and each still ends in a referral.
+- If the authors choose `remeasure` for a lying part, these 12 become appropriate abstentions for every
+  configuration.
+
+## What the numbers say (development, sim)
+
+- **The derived pose makes head-pose re-looks measure.** Every sweep-pose look is now measured at zoom IN, where
+  the second run measured none.
+- **E gains 5 natural and 4 injected decisions, all correct, and still makes no wrong committed decision.**
+  - Its unnecessary abstentions per look fall from 93 to 84 (natural) and from 38 to 34 (injected).
+  - Of the 19 clear looks it could not decide, 5 are decided now: 4 R7 and 1 R11.
+- **Most of E's R7 straddles stay.** For 10 of them the width bound reaches the tolerance edge from every pose. A
+  better width bound would decide them; another look does not.
+- **B is unchanged on spec parts, but the measuring re-look costs it 2 near-miss pool pieces** (soda cans to
+  `rework`). E's size check still refuses every pool piece.
+- **The derived pose is about 3 times less precise than the finder's at IN** (about 2 px against 0.75 px vs truth).
+  On the measurements that is heights about 1.2 mm short, and 314 of 320 heights in their bound against 320. Almost
+  all of the pose error is the half-pixel principal-point convention, magnified by the zoom ratio.
+
+## Leftovers
+
+- **Principal-point convention.** The sim zoom model puts `cx, cy` at (320, 240), where the render's centre is
+  (319.5, 239.5). Correcting it would bring the derived pose to about 0.4 px. But it changes every sim measurement,
+  so it needs `sim_v2` re-fitted: an owner decision, not done here.
+- **No calibration for the derived path.** Its −1.2 mm height bias is not corrected.
+- **Robot:** the derived path is refused until the per-zoom calibration (#28 B) exists. The robot also has no IN
+  lens model yet (#4/#28).
+- **Two pose limits:**
+  - The viewer's reference check is still finder-only at both zooms (fine for `board_view` captures).
+  - From `sweep_yaw_left_5`, PART221 on r1c3 reads occluded and is not measured (3 cases, R10).
+- **Lying short cylinders:** the open question above.
+- **Not run:** C, D and F; the held-out set. Costs are still placeholders.
