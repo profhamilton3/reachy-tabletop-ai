@@ -18,8 +18,8 @@ from the expected design or the kind alone. So no call is made: the decision is 
 observation measurements", routed as E routes a remeasure (reobserve while reobservation_count is below
 max_reobservations, refer after). This is a deterministic guard, the same for C, D and F; in F, E (run first)
 already asks to remeasure, so F is E's decision. One exception keeps the guard from ever acting on a cell that is not
-ready (a re-look moves the head): with health.cell_ready false the decision stays the refusal insufficient_evidence,
-still without a call.
+ready (a re-look moves the head): with health.cell_ready false the decision is the refusal cell_not_ready, still
+without a call (owner, 2026-11-30).
 
 OFF BY DEFAULT, on the pattern of reachy-1-2-sim web/panel_language.py
 With REACHY_AI_REASONER unset there is no reasoner and nothing leaves the machine. The anthropic package is optional
@@ -28,8 +28,11 @@ ANTHROPIC_API_KEY at call time and held in a local: it is never logged, stored, 
 failure is logged as its class and HTTP status only, never its message or body, which can carry a host or a header.
 
 THE REPLY IS TREATED AS HOSTILE
-It must be exactly {answer, confidence, rationale}, with `answer` one of ANSWERS and `confidence` in [0, 1]. Anything
-else, a truncated or declined reply, and a failed call are the refusal reasoner_invalid, never a guessed disposition.
+It must be exactly {answer, confidence, rationale}, with `answer` one of ANSWERS, `confidence` in [0, 1] and a
+rationale of at least MIN_RATIONALE_WORDS words, and it must not contradict the request it answers (contradiction():
+cell_not_ready while the request's health says the cell is ready; owner, 2026-11-30). Anything else, a truncated or
+declined reply, and a failed call are the refusal reasoner_invalid, never a guessed disposition. rescore() applies
+today's checks to a stored decision's kept reply, without a call.
 No field can carry motion or a joint value. Every reason a decision shows is written by this module. The model's own
 words are kept only in the raw reply, which travels in the decision as the reason RAW_REPLY_RULE_ID, so that it
 reaches the DecisionStore (and its CSV) unchanged. A viewer must not show that reason as the system's.
@@ -120,6 +123,8 @@ USAGE_RULE_ID = "AI_USAGE"
 #: Reasons that are the decision's record, not reasons for it: a viewer does not show them as the system's.
 METADATA_RULE_IDS = (RAW_REPLY_RULE_ID, USAGE_RULE_ID)
 EMPTY_REPLY = "(empty reply)"
+#: A rationale with fewer words is no rationale (owner, 2026-11-30: the pilot's "Placeholder.").
+MIN_RATIONALE_WORDS = 5
 #: The system prompt's cache entry: the API's default 5-minute one. A pilot's calls come one after another, well
 #: inside it.
 CACHE_CONTROL = {"type": "ephemeral"}
@@ -229,7 +234,26 @@ def validate_reply(text: str) -> tuple[str, float]:
         raise InvalidReply("the confidence is not a number from 0 to 1")
     if not isinstance(rationale, str):
         raise InvalidReply("the rationale is not text")
+    if len(rationale.split()) < MIN_RATIONALE_WORDS:
+        raise InvalidReply(f"the rationale has fewer than {MIN_RATIONALE_WORDS} words")
     return answer, float(confidence)
+
+
+def contradiction(answer: str, request: c.Request) -> str | None:
+    """Why the answer contradicts the request it answers, or None. Only what the request itself settles is checked:
+    the model's judgements of the part are not second-guessed here."""
+    if answer == "cell_not_ready" and request.health.cell_ready:
+        return "cell_not_ready, but the request's health says the cell is ready"
+    return None
+
+
+def check_reply(text: str, request: c.Request) -> tuple[str, float]:
+    """(answer, confidence) from a reply to `request`, or InvalidReply: validate_reply(), then contradiction()."""
+    answer, confidence = validate_reply(text)
+    why = contradiction(answer, request)
+    if why is not None:
+        raise InvalidReply(f"it contradicts the request: {why}")
+    return answer, confidence
 
 
 # ---------------------------------------------------------------- the provider
@@ -356,7 +380,7 @@ class AIReasoner:
             if not request.health.cell_ready:
                 why = (f"There are {NO_MEASUREMENT_WHY}, and the cell is not ready, so neither a re-look nor the AI "
                        "reasoner. Refer.")
-                return decision(None, "insufficient_evidence", [c.Reason(NO_MEASUREMENT_RULE_ID, why)])
+                return decision(None, "cell_not_ready", [c.Reason(NO_MEASUREMENT_RULE_ID, why)])
             route, more = _remeasure_route(request, policy)
             why = (f"There are {NO_MEASUREMENT_WHY} (height, width, hole state and orientation all unmeasured), so "
                    f"the AI reasoner was not called. {more}")
@@ -378,11 +402,10 @@ class AIReasoner:
             if reply.stop_reason != "end_turn":
                 known = reply.stop_reason in ("max_tokens", "refusal", "stop_sequence", "tool_use", "pause_turn")
                 raise InvalidReply(f"stop reason {reply.stop_reason if known else 'unexpected'}")
-            answer, confidence = validate_reply(raw)
+            answer, confidence = check_reply(raw, request)
         except InvalidReply as exc:
             LOG.warning("AI reasoner reply unusable (%s)", exc)
-            return decision(None, "reasoner_invalid",
-                            [c.Reason(AI_RULE_ID, f"The AI reasoner's reply cannot be used ({exc}). Refer."), kept])
+            return decision(None, "reasoner_invalid", [_unusable(exc), kept])
 
         said = c.Reason(AI_RULE_ID, f"The AI reasoner answered {answer} (confidence {confidence:.2f}).")
         if answer in REFUSAL_ANSWERS:
@@ -402,6 +425,30 @@ class AIReasoner:
             route, more = _remeasure_route(request, policy)
             said = c.Reason(AI_RULE_ID, f"{said.text} {more}")
         return decision(answer, None, [said, *gate_notes, kept], confidence, route)
+
+
+def _unusable(exc: InvalidReply) -> c.Reason:
+    return c.Reason(AI_RULE_ID, f"The AI reasoner's reply cannot be used ({exc}). Refer.")
+
+
+def rescore(decision: c.Decision, request: c.Request) -> c.Decision:
+    """A stored AI decision under today's reply checks, with no call: the decision decide() now makes from the reply
+    the decision kept. Unchanged when no reply was kept (no call, or a failed one) or the reply still passes;
+    otherwise reasoner_invalid with the same reasons decide() gives: why, then the kept reply, then the call's usage.
+    The store keeps the decision as it was made; a re-score is reported beside it."""
+    if decision.request_id != request.request_id:
+        raise ReasonerError(f"decision for {decision.request_id} re-scored against request {request.request_id}")
+    kept = [r for r in decision.reasons if r.rule_id == RAW_REPLY_RULE_ID]
+    if decision.configuration not in AI_CONFIGURATIONS or not kept or decision.refusal == "reasoner_invalid":
+        return decision
+    try:
+        check_reply(kept[0].text, request)
+    except InvalidReply as exc:
+        usage = [r for r in decision.reasons if r.rule_id == USAGE_RULE_ID]
+        return dataclasses.replace(decision, disposition=None, refusal="reasoner_invalid", remeasure_route=None,
+                                   destination=p.destination_for(None), confidence=None,
+                                   reasons=(_unusable(exc), kept[0], *usage))
+    return decision
 
 
 def _remeasure_route(request: c.Request, policy: p.Policy) -> tuple[str, str]:

@@ -237,7 +237,7 @@ class Stub(trials.ai.Provider):
 
     def complete(self, system, user):
         self.users.append(json.loads(user))
-        text = json.dumps({"answer": self.answer, "confidence": 0.7, "rationale": "stub"})
+        text = json.dumps({"answer": self.answer, "confidence": 0.7, "rationale": "a stub rationale of enough words"})
         return trials.ai.Reply(text, "end_turn", {"input_tokens": 500, "output_tokens": 900,
                                                   "cache_creation_input_tokens": 0, "cache_read_input_tokens": 3000,
                                                   "cache": "ephemeral_5m"})
