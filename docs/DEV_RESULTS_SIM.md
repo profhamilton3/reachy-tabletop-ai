@@ -805,3 +805,66 @@ not whether it finds them unaided. `prompt_v1` (the spec, with no rules) stays s
 `ai.REPLY_SCHEMA`. The system prompt (prompt and spec block, the same bytes for every request) is marked for the API's
 5-minute prompt cache. The caching changes only the price. Each call's token and cache use is kept with its decision
 as the reason `AI_USAGE`.
+
+## The pilot: C and F on 20 development cases (2026-11-30)
+
+**What ran.** `scripts/run_dev_trials.py --ai C,F --sample 20 --seed 20261129 --max-calls 120` at a346d95, on the
+c46f4e4 renders, `claude-opus-5-5`, effort `medium`, `prompt_v2` (sha256 `4fa6cffd…`), system prompt cached. The 20
+cases are a seeded sample of the 1,176 development candidates, split by condition: clear 3, blurred 3, occluded 2,
+lying 3, injected cell not ready 3, injected stale observation 3, pool pieces 3. The run refuses any look that
+`split_v0` holds out, and none was drawn. A, B and E decided the same looks. D did not run.
+
+**Before the calls: the free exact token count.** The API's token count of the 20 first-look requests gave a mean of
+4,018 input tokens per request (range 3,984–4,042). The offline estimate was about 3,600 (range 2,669–4,106), so the
+count came out 12% higher. The system prompt is 3,483 of those tokens and is the same for every request.
+
+| | C | F |
+|---|---|---|
+| decisions (looks decided) | 42 | 42 |
+| API calls | 39 | 36 |
+| same final disposition as E | 17 / 20 | 17 / 20 |
+| same first-look disposition as E | 17 / 20 | 17 / 20 |
+| wrong decisions | 0 | 0 |
+| acted when the cell was not ready | 0 | 0 |
+| invalid replies | 0 | 0 |
+| re-looks asked (cases) | 22 (12) | 22 (12) |
+| decided after a re-look, correct | 2, 2 | 2, 2 |
+| outcome types | 1 accept, 1 reject, 2 rework, 15 justified abstentions, 1 unnecessary referral | the same |
+| output tokens per call, mean (max) | 217 (358) | 231 (365) |
+| cost | $0.2525 | $0.2267 |
+
+For comparison, E made 0 wrong decisions on the same looks and asked 28 re-looks over 15 cases. A made 1 wrong
+routing, and A and B acted on 1 and 3 not-ready cells.
+
+**Agreement with E.** In 17 of the 20 cases, C and F made the same decision as E at every look, re-looks included.
+F's model, when it was called after E had asked to remeasure, answered remeasure every time, so E's decision and the
+model's answer never differed.
+
+**The 3 disagreements do not come from the model.** They are black/lying_211_45, black/occluded_210_1 and
+family/occluded_211_1. In each, the first look measured nothing: no height, width, hole state or orientation. The
+AI configurations then refuse `insufficient_evidence` without calling the model (`reasoner/ai.py`, "NOTHING MEASURED,
+NO CALL"). E instead asks for a re-look and refers after two. The outcome type is the same as E's: two justified
+abstentions and one unnecessary referral (lying_211_45, where the correct answer is reject). F applies the
+nothing-measured refusal before E's remeasure can stand, so the two differ from the F definition above in this one
+respect. Changing that is a design decision for the owner and was not changed here.
+
+**Pool pieces.** As with E, C and F asked to remeasure the three foam blocks and referred after two re-looks; the
+correct answer is `refusal:spec_unknown`. That counts as a justified abstention, not a wrong routing.
+
+**Cost.** The actual cost was $0.4792 for 75 calls. The spend guard, which priced each reply's usage, gave the same
+figure. The cache was written once and read 74 times, and F reused C's cache entry. Every call carried its usage in
+`AI_USAGE`. Input was 4,019 tokens per call, matching the exact count. Output was about 220 tokens per call against
+the estimate of about 1,000, so the pilot cost $0.48 against an estimate of about $1.70 with caching.
+
+**The full development run, re-estimated from the pilot.**
+
+| configuration | calls | at the pilot's cost per call |
+|---|---|---|
+| C | about 2,231 (the pilot's calls per case by condition, scaled to the development set) | about $14.40 |
+| D | about 2,231 (as C; the twin block is null in every development request) | about $14.40 |
+| F | 1,927 (exact, from E's requests) | about $12.10 |
+| **C + D + F** | **about 6,400** | **about $41** |
+
+If every call produced the pilot's largest output (365 tokens), the full run would cost about $57. The earlier
+estimate was about $146 with caching, because it assumed about 1,000 output tokens per call. Run outputs:
+`outputs/dev_trials/a346d95-pilot/` (local; `ai.json`, `summary.json`, `decisions.sqlite`, `selection.json`).
