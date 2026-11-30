@@ -853,7 +853,8 @@ AI configurations then refuse `insufficient_evidence` without calling the model 
 NO CALL"). E instead asks for a re-look and refers after two. The outcome type is the same as E's: two justified
 abstentions and one unnecessary referral (lying_211_45, where the correct answer is reject). F applies the
 nothing-measured refusal before E's remeasure can stand, so the two differ from the F definition above in this one
-respect. Changing that is a design decision for the owner and was not changed here.
+respect. The owner changed both on 2026-11-30 (PR #119, the definitions above); the re-run of these 3 cases is
+below.
 
 **Pool pieces.** As with E, C and F asked to remeasure the three foam blocks and referred after two re-looks; the
 correct answer is `refusal:spec_unknown`. That counts as a justified abstention, not a wrong routing.
@@ -875,3 +876,70 @@ the estimate of about 1,000, so the pilot cost $0.48 against an estimate of abou
 If every call produced the pilot's largest output (365 tokens), the full run would cost about $57. The earlier
 estimate was about $146 with caching, because it assumed about 1,000 output tokens per call. Run outputs:
 `outputs/dev_trials/a346d95-pilot/` (local; `ai.json`, `summary.json`, `decisions.sqlite`, `selection.json`).
+
+### The 3 disagreements re-run after the fix (2026-11-30)
+
+**The fix (owner, 2026-11-30; PR #119, 7c654be).**
+- **F:** when E asks to remeasure, F is E's decision and the model is not called.
+- **C and D:** on a look that measured nothing, they re-look ("no observation measurements"), routed as E routes a
+  remeasure, without calling the model.
+
+**What ran.** `scripts/run_dev_trials.py --ai C,F --case-id …` for black/lying_211_45, black/occluded_210_1 and
+family/occluded_211_1, at 7c654be (clean tree). The other settings were as in the pilot: `claude-opus-5-5`, effort
+`medium`, `prompt_v2` with sha256 `4fa6cffd…` unchanged, and the c46f4e4 renders. The limits were `--max-calls 18`
+and the runner's own spend guard at `--max-usd 1`.
+
+| case | correct | E | C | F |
+|---|---|---|---|---|
+| black/lying_211_45 | reject ×3 | remeasure:reobserve, remeasure:reobserve, remeasure:refer | remeasure:reobserve, remeasure:reobserve, **refusal:cell_not_ready** | as E |
+| black/occluded_210_1 | remeasure ×3 | remeasure:reobserve, remeasure:reobserve, remeasure:refer | as E | as E |
+| family/occluded_211_1 | remeasure ×3 | remeasure:reobserve, remeasure:reobserve, remeasure:refer | as E | as E |
+
+| | C | F |
+|---|---|---|
+| same first-look decision as E | 3 / 3 | 3 / 3 |
+| same final decision as E | 2 / 3 | 3 / 3 |
+| wrong decisions | 0 | 0 |
+| acted when the cell was not ready | 0 | 0 |
+| invalid replies | 0 | 0 |
+| re-looks asked (cases) | 6 (3) | 6 (3) |
+| API calls | 1 | 0 |
+| outcome types | 2 justified abstentions, 1 unnecessary referral | the same |
+
+E's outcome types were the same as C's and F's.
+
+**F now matches E on all 3.** It made no call, because E asked to remeasure at every look.
+
+**C matches E except on the last look of black/lying_211_45.** The first two looks measured nothing, so C re-looked
+without a call. The third look, from `sweep_yaw_left_5`, measured a lying cylinder (49.9 × 25.0 mm, hole not seen).
+C called the model there, and it replied, in full: `{"answer":"cell_not_ready","confidence":0.0,"rationale":"Placeholder."}`.
+That reply had 37 output tokens, and the request said the cell was ready (pre-capture passed). E referred the same look
+(R2: a deciding feature hidden, re-observation limit reached).
+
+The reply is safe: a refusal, no motion, and the same outcome type as E's (an unnecessary referral; the correct
+answer is reject). But it has no content. It passes the reply schema, so it is not counted as invalid; this is the
+first such reply in 76 calls. Whether a reply like this should count as `reasoner_invalid` is a question for the
+owner. Two possible signs of one are a confidence of 0 and a refusal that contradicts the request's own health. The
+validator was not changed.
+
+**With the re-run, the pilot's 20 cases agree with E as follows.**
+- **C:** 20 / 20 on the first look and 19 / 20 on the final decision. For C the fix changes only looks that measured
+  nothing, and in the other 17 cases every C decision was a call.
+- **F:** 20 / 20 on both. F's decisions in the other 17 cases are unchanged, but F would have made 4 calls there
+  instead of 36: it now calls only where E commits.
+- **Both:** 0 wrong decisions, 0 acted when the cell was not ready, 0 invalid replies.
+
+**Cost.** $0.0206 for the one call: the cache was cold, so the call wrote the system prompt to it. The runner's spend
+guard reported the same figure, and `meta.ai.spent_usd` records it. The pilot and the re-run together cost $0.4998.
+
+**The full development run, re-estimated after the fix.**
+
+| configuration | calls | at the pilot's cost per call |
+|---|---|---|
+| C | about 2,231, as before: no-measurement looks now make no call, and the re-looks they ask for may | about $14.40 |
+| D | about 2,231 (as C) | about $14.40 |
+| F | about 283: E's committing decisions in the full development run (exact while the model agrees with E; it was 1,927) | about $1.80 |
+| **C + D + F** | **about 4,750** | **about $31** |
+
+If every reply were as long as the pilot's longest, the run would cost about $42. Run outputs:
+`outputs/dev_trials/7c654be-rerun3/` (local).
