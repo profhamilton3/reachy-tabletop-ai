@@ -794,7 +794,14 @@ configuration, every decision recorded in the DecisionStore with its correct ans
 |---|---|---|
 | **C** | **the AI given the spec and the rules in prose, `prompt_v2`** | the prompt (`config/disposition/prompt_v2.md`: the abstention conditions in general terms, in E's order), the spec's designs and tolerances, and the request: health, expected design, look count, observation |
 | D | C, plus the twin's feasibility block; E's twin gate checks the AI's destination | as C, plus `twin.path_feasibility` (null in every development request so far: there is no twin block in the sim trials) |
-| F | D with E run first as a refusal-only veto: if E refuses, no call is made; if E asks to remeasure, E's decision stands and the AI's answer is recorded as a reason | as D |
+| F | D with E run first: if E refuses or asks to remeasure, E's decision stands and no call is made (owner, 2026-11-30; until then the model was asked anyway and its answer recorded as a reason); the model decides only where E commits | as D |
+
+**A look that measured nothing (owner, 2026-11-30).** When a look has no measured height, width, hole state or
+orientation, no configuration calls the model. C and D re-look (remeasure, with the reason "no observation
+measurements"), routed as E routes a remeasure: reobserve below the re-observation limit, refer at it. F has E's
+decision. One exception keeps this guard from acting on a cell that is not ready (a re-look moves the head): there C
+and D refuse `insufficient_evidence`, still without a call. Until 2026-11-30, C, D and F refused
+`insufficient_evidence` on every such look, before E's decision could stand in F.
 
 **C is not "the AI alone".** Since `prompt_v2` (#83, PR #116), C's prompt states the general rules that E applies.
 C against E therefore measures whether a model applies stated rules to the evidence the way the deterministic rules do,

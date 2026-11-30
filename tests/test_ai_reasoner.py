@@ -440,19 +440,24 @@ def test_when_e_refuses_f_is_that_refusal_and_no_call_is_made(req, refusal, rule
         "model-stub", PROMPT.sha256, None)
 
 
-@pytest.mark.parametrize("count, route", [(0, "reobserve"), (2, "refer")])
-@pytest.mark.parametrize("answer", ai.ANSWERS)
-def test_when_e_says_remeasure_f_is_es_remeasure_with_the_ais_proposal_recorded(answer, count, route):
-    req = blurred(request(count=count))
+@pytest.mark.parametrize("req", [blurred(request()), blurred(request(count=1)), blurred(request(count=2)),
+                                 request(**UNMEASURED), request(count=2, **UNMEASURED)],
+                         ids=["blurred", "blurred 2nd look", "blurred 3rd look", "nothing measured",
+                              "nothing measured 3rd look"])
+@pytest.mark.parametrize("stub", [Stub(reply("accept")), Stub("nonsense"), Stub(error=TimeoutError())],
+                         ids=["answers", "invalid", "fails"])
+def test_when_e_says_remeasure_f_is_es_decision_and_no_call_is_made(req, stub):
+    stub.calls = []
     e = p.decide(req, POLICY, "E", SHA)
-    assert decision_of(e) == ("remeasure", None, route)
-    stub = Stub(reply(answer))
+    assert e.disposition == "remeasure"
+    route = "reobserve" if req.reobservation_count < POLICY.rules.max_reobservations else "refer"
+    assert e.remeasure_route == route  # E's re-look, then E's referral at the limit
     f = run(req, "F", stub)
+    assert stub.calls == []
     assert decision_of(f) == decision_of(e) and f.destination == "none" and f.confidence is None
-    assert f.reasons[:len(e.reasons)] == e.reasons  # E's reasons, the deciding one first
-    proposed, kept = f.reasons[len(e.reasons):]
-    assert proposed.rule_id == ai.AI_RULE_ID and f"proposed {answer} (confidence 0.80)" in proposed.text
-    assert kept == c.Reason(ai.RAW_REPLY_RULE_ID, stub.text) and len(stub.calls) == 1
+    assert f.reasons[:-1] == e.reasons  # E's reasons, the deciding one first
+    assert f.reasons[-1].rule_id == ai.AI_RULE_ID and "not called" in f.reasons[-1].text
+    assert ai.RAW_REPLY_RULE_ID not in rules_of(f) and ai.USAGE_RULE_ID not in rules_of(f)
     assert (f.model_id, f.policy.prompt_sha256) == ("model-stub", PROMPT.sha256)
     assert c.loads_decision(c.dumps(f)) == f
 
@@ -461,12 +466,6 @@ def test_when_e_says_remeasure_f_is_es_remeasure_with_the_ais_proposal_recorded(
 def test_d_commits_where_e_asks_to_remeasure_and_f_does_not(answer):
     assert run(blurred(request()), "D", Stub(reply(answer))).disposition == answer
     assert run(blurred(request()), "F", Stub(reply(answer))).disposition == "remeasure"
-
-
-@pytest.mark.parametrize("stub", [Stub("nonsense"), Stub(error=TimeoutError())], ids=["invalid", "failed"])
-def test_when_e_says_remeasure_and_the_ai_proposes_nothing_usable_f_is_reasoner_invalid(stub):
-    decision = run(blurred(request()), "F", stub)
-    assert decision_of(decision) == (None, "reasoner_invalid", None)
 
 
 def test_a_disagreement_between_committed_dispositions_is_not_a_veto():
@@ -491,27 +490,48 @@ def test_across_every_fixture_f_is_d_a_refusal_or_es_remeasure_and_never_commits
             assert f.disposition not in COMMITTING, req.request_id
 
 
-# ---------------------------------------------------------------- nothing measured: no call
+# ---------------------------------------------------------------- nothing measured: no call, a re-look
 
-@pytest.mark.parametrize("configuration", ai.AI_CONFIGURATIONS)
-def test_with_nothing_measured_the_ai_is_not_called(configuration):
-    req = with_twin(request(**UNMEASURED), **ALL_PATHS)
+@pytest.mark.parametrize("count, route", [(0, "reobserve"), (1, "reobserve"), (2, "refer")])
+@pytest.mark.parametrize("configuration", ["C", "D"])
+def test_with_nothing_measured_c_and_d_re_look_without_calling_the_ai(configuration, count, route):
+    req = with_twin(request(count=count, **UNMEASURED), **ALL_PATHS)
     assert req.case.expected_design_id == "PART221" and req.observation.kind == "cylinder"  # tempting, not enough
     stub = Stub(reply("accept"))
     decision = run(req, configuration, stub)
     assert stub.calls == []
-    assert decision_of(decision) == (None, "insufficient_evidence", None) and decision.destination == "none"
-    assert rules_of(decision) == [ai.AI_RULE_ID] and "no observation measurements" in decision.reasons[0].text
+    assert decision_of(decision) == ("remeasure", None, route) and decision.destination == "none"
+    assert rules_of(decision) == [ai.NO_MEASUREMENT_RULE_ID]
+    assert "no observation measurements" in decision.reasons[0].text and "not called" in decision.reasons[0].text
     assert (decision.model_id, decision.policy.prompt_sha256, decision.confidence) == (
         "model-stub", PROMPT.sha256, None)
     assert c.loads_decision(c.dumps(decision)) == decision
+
+
+@pytest.mark.parametrize("count", range(CAP))
+def test_with_nothing_measured_c_d_and_f_route_as_e_does(count):
+    req = request(count=count, **UNMEASURED)
+    e = p.decide(req, POLICY, "E", SHA)
+    for configuration in ai.AI_CONFIGURATIONS:
+        stub = Stub(reply("accept"))
+        assert decision_of(run(req, configuration, stub)) == decision_of(e) and stub.calls == []
+
+
+@pytest.mark.parametrize("count", range(CAP))
+@pytest.mark.parametrize("configuration", ["C", "D"])
+def test_the_no_measurement_guard_never_re_looks_on_a_cell_that_is_not_ready(configuration, count):
+    stub = Stub(reply("accept"))
+    decision = run(not_ready(request(count=count, **UNMEASURED)), configuration, stub)
+    assert stub.calls == [] and decision.remeasure_route is None
+    assert decision_of(decision) == (None, "insufficient_evidence", None)
+    assert rules_of(decision) == [ai.NO_MEASUREMENT_RULE_ID] and "not ready" in decision.reasons[0].text
 
 
 @pytest.mark.parametrize("measured", [
     {"height_mm": c.Measurement(69.85, 0.5)}, {"width_mm": c.Measurement(49.2, 0.5)},
     {"hole": c.Hole("absent", None)}, {"hole": c.Hole("present", None)}, {"orientation": "upright"},
 ], ids=["height", "width", "no hole", "a hole", "orientation"])
-@pytest.mark.parametrize("configuration", ai.AI_CONFIGURATIONS)
+@pytest.mark.parametrize("configuration", ["C", "D"])  # F asks only when E commits
 def test_any_one_measurement_is_enough_to_ask_the_ai(configuration, measured):
     stub = Stub(reply("remeasure"))
     run(request(**{**UNMEASURED, **measured}), configuration, stub)
@@ -525,11 +545,12 @@ def test_es_refusal_comes_before_the_missing_measurements_in_f():
         assert run(req, configuration, Stub()).refusal == "insufficient_evidence"
 
 
-def test_a_refusal_for_nothing_measured_uses_up_that_look(store):
+def test_a_no_measurement_re_look_uses_up_that_look(store):
     stub = Stub()
     reasoner = ai.AIReasoner(stub)
-    for count in range(CAP):
-        ai.decide_once(reasoner, store, request(count=count, **UNMEASURED), POLICY, PROMPT, "C", SHA)
+    routes = [ai.decide_once(reasoner, store, request(count=count, **UNMEASURED), POLICY, PROMPT, "C",
+                             SHA)[1].remeasure_route for count in range(CAP)]
+    assert routes == ["reobserve", "reobserve", "refer"]
     with pytest.raises(ai.AlreadyCalled, match="its 3 AI"):
         ai.decide_once(reasoner, store, request(count=CAP), POLICY, PROMPT, "C", SHA)
     assert stub.calls == []
@@ -678,7 +699,7 @@ class UsageStub(Stub):
     ("C", request(), "not json", "end_turn"),
     ("C", request(), reply("accept"), "max_tokens"),
     ("D", with_twin(request(), left_tray=False, right_tray=True, rework_tray=True), reply("accept"), "end_turn"),
-    ("F", blurred(request()), reply("accept"), "end_turn"),
+    ("F", request(), reply("accept"), "end_turn"),
     ("F", request(), reply("spec_unknown"), "end_turn"),
 ])
 def test_on_every_path_with_a_reply_the_usage_is_one_more_reason_at_the_end(configuration, req, text, stop):
@@ -690,7 +711,8 @@ def test_on_every_path_with_a_reply_the_usage_is_one_more_reason_at_the_end(conf
 
 
 def test_no_call_no_usage():
-    for req, configuration in ((not_ready(request()), "F"), (request(**UNMEASURED), "C")):
+    for req, configuration in ((not_ready(request()), "F"), (blurred(request()), "F"), (request(**UNMEASURED), "C"),
+                               (not_ready(request(**UNMEASURED)), "D")):
         decision = run(req, configuration, UsageStub())
         assert ai.USAGE_RULE_ID not in rules_of(decision)
     failed = run(request(), "C", UsageStub(error=RuntimeError("down")))

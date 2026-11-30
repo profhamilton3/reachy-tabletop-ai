@@ -86,7 +86,9 @@ def test_two_cases_through_f_and_a_second_run_makes_new_cases(store_path):
         assert run(store_path, "--configuration", "F", *files) == 0
     made = rows(store_path)
     assert [r["configuration"] for r in made] == ["F"] * 4 and len({r["case_id"] for r in made}) == 4
-    assert len(Stub.calls) == 4
+    # E accepts spec_part221, so F asks the model; E asks to remeasure spec_part110, so F is E's decision, no call
+    assert [r["disposition"] for r in made] == ["accept", "remeasure"] * 2
+    assert len(Stub.calls) == 2
 
 
 def test_a_held_out_case_is_refused_before_any_call_even_beside_a_development_one(store_path, tmp_path, capsys):

@@ -271,12 +271,20 @@ def test_the_ai_gets_the_first_look_and_two_re_observations(viewer):
 def test_the_ai_is_not_called_for_a_captured_pair_with_nothing_measured(make_viewer, source):
     viewer = make_viewer(source=source)
     pair = viewer.post("/api/stereo/pairs").json()
-    for configuration in ai.AI_CONFIGURATIONS:
+    made = {}
+    for configuration in ("E", *ai.AI_CONFIGURATIONS):
         body = decide(viewer, configuration, case_data=case(f"pair-{configuration}"),
                       input_data={"mode": "pair", "pair_id": pair["pair_id"]}).json()
-        assert body["decision"]["refusal"] == "insufficient_evidence", body
-        assert "no observation measurements" in body["decision"]["reasons"][0]["text"]
-        assert body["decision"]["raw_reply_kept"] is False
+        made[configuration] = body["decision"]
+        if configuration != "E":
+            assert body["decision"]["raw_reply_kept"] is False
+    # C and D: the no-measurement guard's re-look; F: E's decision. None calls the model.
+    for configuration in ("C", "D"):
+        assert (made[configuration]["disposition"], made[configuration]["remeasure_route"]) == (
+            "remeasure", "reobserve"), made[configuration]
+        assert "no observation measurements" in made[configuration]["reasons"][0]["text"]
+    assert {k: made["F"][k] for k in ("disposition", "refusal", "remeasure_route")} == {
+        k: made["E"][k] for k in ("disposition", "refusal", "remeasure_route")}
     assert viewer.stub.calls == []
 
 

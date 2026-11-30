@@ -4,7 +4,8 @@ re-looks served from offline renders.
 
     python scripts/run_dev_trials.py --cases <first looks> [--relooks <root>] [--out outputs/dev_trials/<name>]
                                      [--workers 6]
-                                     [--ai C,F --max-calls N [--sample 20 --seed S] [--select-only]]
+                                     [--ai C,F --max-calls N [--max-usd X]
+                                      [--sample 20 --seed S | --case-id <case> ...] [--select-only]]
 
 `--cases` is the #84 grading set as scripts/sim_render_part_cases.py writes it (<scene>/_empty, <scene>/<case>),
 rendered from board_view WITH --segmentation (and --pool for the pool pieces): black, family, random2026 and
@@ -62,8 +63,16 @@ correct answer, as soon as it is made, so that a run that stops keeps every call
 A re-look an AI configuration asks for is served like B's and E's. `--sample N --seed S` keeps N cases, chosen with
 a seeded generator from the development cases, spread across the conditions (SAMPLE_STRATA: an equal share each, the
 rest to the largest), and the deterministic configurations decide the same N. `--select-only` writes the selection
-(and each chosen case's first-look model input, for a token count) and stops: no store, no call. ai.json has the AI
-figures: each case's decisions beside E's, agreement with E, invalid replies and the calls' token and cache use.
+(and each chosen case's first-look model input, for a token count) and stops: no store, no call. `--case-id` keeps
+the named development cases instead (a re-run of a few). `--max-usd X` is the spend guard (SpendGuard): the run stops
+before a call that could take its spend, priced from each reply's usage, past X. ai.json has the AI figures: each
+case's decisions beside E's, agreement with E, invalid replies and the calls' token and cache use.
+F makes a call only where E commits, and no configuration calls on a look that measured nothing (reasoner/ai.py).
+
+WORKER PROCESSES. The render grading runs in worker processes, which macOS starts by importing the script that started
+the run. Run this script itself, or call main() only under `if __name__ == "__main__":`; main() refuses to run inside
+a worker, and the grading pool checks that its workers start before it queues any job, so a mistake stops the run
+with a message instead of leaving it waiting (owner, 2026-11-30: a wrapper without the guard stalled the pilot).
 
 Writes into `--out` (refused if it exists): decisions.sqlite (the store), decisions.csv (its export), looks.json
 (every look: pose, blur, the re-look it names, its correct answer and why), summary.json and tables.md. The scoring
@@ -74,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import random
 import subprocess
 import sys
@@ -473,6 +483,43 @@ class CountingProvider(ai.Provider):
     def complete(self, system: str, user: str) -> ai.Reply:
         self.calls += 1
         return self.provider.complete(system, user)
+
+
+#: $ per token by model, for --max-usd: input (uncached), output, cache write (5-minute entry), cache read
+#: (claude-api pricing, 2026-11).
+PRICE_PER_TOKEN = {"claude-opus-5-5": {"input_tokens": 4e-6, "output_tokens": 20e-6,
+                                       "cache_creation_input_tokens": 5e-6, "cache_read_input_tokens": 0.2e-6}}
+#: More input than any request has (the pilot's largest was 4,042 tokens), for the most one call can cost.
+MAX_INPUT_TOKENS = 8000
+
+
+class SpendGuard(ai.Provider):
+    """--max-usd: before each call, stop the run if what was spent plus the most one call can cost (all its input
+    written to the cache, and ai.MAX_TOKENS of output) would pass the limit. What was spent is priced from each
+    reply's usage; a reply without usage is counted at that most. The stop is SystemExit, which the reasoner does not
+    catch: no decision is made for that look, and every decision made before it is already in the store."""
+
+    def __init__(self, provider: ai.Provider, limit_usd: float) -> None:
+        if provider.model not in PRICE_PER_TOKEN:
+            raise SystemExit(f"--max-usd: no price for the model {provider.model}")
+        self.provider, self.model, self.limit_usd = provider, provider.model, limit_usd
+        self.price = PRICE_PER_TOKEN[provider.model]
+        self.most_per_call = (MAX_INPUT_TOKENS * self.price["cache_creation_input_tokens"]
+                              + ai.MAX_TOKENS * self.price["output_tokens"])
+        self.spent_usd, self.unpriced = 0.0, 0
+
+    def complete(self, system: str, user: str) -> ai.Reply:
+        if self.spent_usd + self.most_per_call > self.limit_usd:
+            raise SystemExit(f"spend guard: ${self.spent_usd:.4f} spent; one more call could pass "
+                             f"--max-usd {self.limit_usd}")
+        reply = self.provider.complete(system, user)
+        usage = reply.usage or {}
+        if any(not isinstance(usage.get(name), int) for name in self.price):
+            self.unpriced += 1
+            self.spent_usd += self.most_per_call
+        else:
+            self.spent_usd += sum(usage[name] * p for name, p in self.price.items())
+        return reply
 
 
 @dataclass
@@ -954,8 +1001,30 @@ def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
+#: Why main() refuses inside a worker process (see main()).
+IN_A_WORKER = ("run_dev_trials.main() was called inside a worker process: the script that calls it runs again in "
+               "every worker the render grading starts (macOS starts them with 'spawn'). Call main() only under "
+               "`if __name__ == \"__main__\":`, or run scripts/run_dev_trials.py itself (--max-usd is the spend "
+               "guard).")
+
+
+def in_a_worker() -> bool:
+    """True in a worker process: once it runs, or while it imports the starting script, which it runs as a module
+    __mp_main__ of its own (parent_process() is set only after that import). In the starting process __mp_main__, if
+    present, is only multiprocessing's other name for __main__."""
+    script = sys.modules.get("__mp_main__")
+    importing_the_script = script is not None and script is not sys.modules["__main__"]
+    return multiprocessing.parent_process() is not None or importing_the_script
+
+
 def main(argv=None, provider: ai.Provider | None = None) -> int:
     """`provider` stands in for the API in tests; without it, --ai uses ai.build_reasoner()'s."""
+    # A worker process imports the script that started the run. If that script calls main() outside
+    # `if __name__ == "__main__":`, every worker would run the whole trial again, with the same arguments (and so the
+    # same provider and key). Refuse before anything is read, opened or called; the grading pool then stops the run
+    # with a message instead of waiting (grade_part_perception.check_workers_start).
+    if in_a_worker():
+        raise SystemExit(IN_A_WORKER)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", type=Path, required=True, help="the first looks (board_view), with render_truth")
     ap.add_argument("--relooks", type=Path, help="<root>/<head pose>/<scene>/<case>: the re-look renders")
@@ -967,6 +1036,10 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     ap.add_argument("--max-calls", type=int, help="with --ai: the most API calls the run may make (required)")
     ap.add_argument("--sample", type=int, help="keep this many development cases, spread across the conditions")
     ap.add_argument("--seed", type=int, help="with --sample: the generator's seed (required)")
+    ap.add_argument("--case-id", action="append", default=[], dest="case_ids",
+                    help="keep only this development case (repeat for more); not with --sample")
+    ap.add_argument("--max-usd", type=float,
+                    help="with --ai: stop before any call that could take the run's API spend past this")
     ap.add_argument("--select-only", action="store_true",
                     help="write selection.json (with the first-look model inputs) and stop: no store, no call")
     args = ap.parse_args(argv)
@@ -978,6 +1051,10 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
         raise SystemExit("--ai needs --max-calls: the most API calls this run may make")
     if (args.sample is None) != (args.seed is None):
         raise SystemExit("--sample and --seed go together: the selection must be reproducible")
+    if args.case_ids and args.sample is not None:
+        raise SystemExit("--case-id and --sample are two ways to choose the cases: give one")
+    if args.max_usd is not None and (not configurations or args.max_usd <= 0):
+        raise SystemExit("--max-usd is a positive limit for the AI configurations' calls (--ai)")
 
     policy = disposition.load_policy()  # rules_v3, spec_v2, split_v0: the defaults
     code_sha = git("rev-parse", "HEAD")
@@ -994,6 +1071,11 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     cases = candidates(renders, keys, policy)  # refuses a held-out look
     chosen, allocation = ([x["case_id"] for x in cases], None) if args.sample is None else select_cases(
         cases, args.sample, args.seed)
+    if args.case_ids:
+        unknown = sorted(set(args.case_ids) - set(chosen))
+        if unknown:
+            raise SystemExit(f"--case-id {', '.join(unknown)}: not a development case of this run")
+        chosen = [x for x in chosen if x in set(args.case_ids)]
     cap = 1 + policy.rules.max_reobservations
     selection = {"seed": args.seed, "sample": args.sample, "strata": list(SAMPLE_STRATA), "allocation": allocation,
                  "candidates": len(cases), "split": {"version": policy.split.version, "sha256": policy.split.sha256},
@@ -1017,18 +1099,24 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
         if reasoner is None:
             raise SystemExit(ai.off_reason())
         provider = reasoner.provider
+    guard = None if args.max_usd is None else SpendGuard(provider, args.max_usd)
     costs = policy.spec.authority["scoring_costs"]
 
     out.mkdir(parents=True)
     (out / "selection.json").write_text(json.dumps(selection, indent=1) + "\n")
-    with DecisionStore.open(out / "decisions.sqlite") as store:
-        ai_run = None if not configurations else AIRun(configurations, CountingProvider(provider), store, prompt,
-                                                       args.max_calls)
-        entries = trials(renders, keys, policy, code_sha, keep=None if args.sample is None else set(chosen),
-                         ai_run=ai_run)
-        record(store, entries, skip=configurations)
-        main_figures = score(store, costs, entries)
-        store.export_csv(out / "decisions.csv")
+    try:
+        with DecisionStore.open(out / "decisions.sqlite") as store:
+            ai_run = None if not configurations else AIRun(configurations, CountingProvider(guard or provider), store,
+                                                           prompt, args.max_calls)
+            keep = None if args.sample is None and not args.case_ids else set(chosen)
+            entries = trials(renders, keys, policy, code_sha, keep=keep, ai_run=ai_run)
+            record(store, entries, skip=configurations)
+            main_figures = score(store, costs, entries)
+            store.export_csv(out / "decisions.csv")
+    finally:
+        if guard is not None:  # also when the guard stopped the run: what was spent, in counts and dollars only
+            print(f"AI spend ${guard.spent_usd:.4f} of --max-usd {guard.limit_usd} "
+                  f"(replies without usage: {guard.unpriced})", file=sys.stderr)
     result = report(entries, costs, main_figures)
     poses = sorted({look.pose for e in entries for look in e.looks})
     meta = {"code_sha": code_sha, "working_tree_dirty": dirty, "cases_dir": str(args.cases),
@@ -1053,7 +1141,8 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
                       "effort": ai.EFFORT, "max_tokens": ai.MAX_TOKENS, "cache": ai.CACHE_ENTRY,
                       "prompt": {"version": prompt.version, "sha256": prompt.sha256},
                       "max_calls": args.max_calls, "worst_case_calls": selection["worst_case_calls"],
-                      "calls_made": ai_run.provider.calls}
+                      "calls_made": ai_run.provider.calls, "max_usd": args.max_usd,
+                      "spent_usd": None if guard is None else round(guard.spent_usd, 6)}
         (out / "ai.json").write_text(json.dumps(ai_figures(entries, configurations, meta["ai"]), indent=1) + "\n")
     (out / "looks.json").write_text(json.dumps(
         [{"case_id": e.case_id, "condition": e.condition, "design": e.design, "piece": e.piece,
