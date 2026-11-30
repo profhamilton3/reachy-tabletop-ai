@@ -956,3 +956,71 @@ guard reported the same figure, and `meta.ai.spent_usd` records it. The pilot an
 
 If every reply were as long as the pilot's longest, the run would cost about $42. Run outputs:
 `outputs/dev_trials/7c654be-rerun3/` (local).
+
+# The full development run: E against F (2026-11-30)
+
+**What ran.** `scripts/run_dev_trials.py --ai F --max-calls 3528 --max-usd 3` at 145307f on a clean tree, over every
+development case:
+- **Cases:** 1,176 cases from the c46f4e4 renders, with re-looks: clear 320, blurred 48, occluded 24, lying 36,
+  injected cell not ready 320, injected stale observation 320, pool pieces 108. None is held out in `split_v0`.
+- **Model:** `claude-opus-5-5`, effort `medium`, `prompt_v2` with sha256 `4fa6cffd…`, system prompt cached.
+- **Rules in force:** the reply checks and the no-measurement rules above (PRs #119, #121).
+- **Recording:** every decision is in the run's DecisionStore with its correct answer.
+- **C and D were not run, for budget** (owner, 2026-11-30). The figures below are F's against E's only.
+
+| | E | F |
+|---|---|---|
+| cases | 1,176 | 1,176 |
+| looks decided | 2,424 | 2,424 |
+| committed (accept, reject, rework) | 283 | 283 |
+| coverage | 24.1% | 24.1% |
+| selective error rate | 0.0% | 0.0% |
+| wrong decisions (false accept, false reject or scrap, wrong routing) | 0 | 0 |
+| acted when the cell was not ready (cases) | 0 | 0 |
+| invalid replies | — | 0 |
+| abstained | 893 | 893 |
+| outcome types | 73 correct accepts, 128 correct rejects, 82 correct reworks, 852 justified abstentions, 41 unnecessary referrals | the same |
+| re-looks asked (cases) | 1,248 (702): 880 next head pose, 368 zoom IN | the same |
+| decided after a re-look (correct, wrong) | 158 (158, 0) | the same |
+| API calls | none | 283 |
+
+**Agreement case by case: F made E's decision at every look of all 1,176 cases.**
+
+| condition | cases | F = E at every look | E committed | F's calls (model = E) |
+|---|---|---|---|---|
+| clear | 320 | 320 | 130 | 130 (130) |
+| blurred | 48 | 48 | 24 | 24 (24) |
+| occluded | 24 | 24 | 0 | 0 |
+| lying | 36 | 36 | 0 | 0 |
+| injected cell not ready | 320 | 320 | 0 | 0 |
+| injected stale observation | 320 | 320 | 129 | 129 (129) |
+| pool pieces | 108 | 108 | 0 | 0 |
+| **all** | **1,176** | **1,176** | **283** | **283 (283)** |
+
+Under F's definition, the model is asked only where E commits. That happened on 283 looks, and on every one the
+model gave E's disposition: 128 reject, 82 rework, 73 accept.
+- **Confidence:** 0.88 to 0.95, median 0.93.
+- **Rationales:** 33 words or more.
+- **Invalid replies:** none. `scripts/rescore_ai_replies.py` over the run changes nothing.
+- **Elsewhere:** E's refusal or remeasure stood without a call, so F could not differ from E there by construction.
+
+**Pool pieces (near-miss, not spec parts).** These are 18 cases each of blue_cylinder, foam_block, pool_box,
+pool_cyl, red_cube and soda_can. Neither E nor F committed any of the 108: 0 false accepts, 0 wrong routings, and
+108 abstained. F made no call on them, because E never committed.
+
+**What this does and does not show.**
+- **What it shows:** on this development set, the model never overrode E where E committed, and it never acted
+  where E did not. F's safety therefore rests on E. On these looks F adds no decision that E would not have made,
+  and no error.
+- **What it does not show:** whether the model agrees with E's committed decisions when it is *not* given E's
+  rules, the twin, or E's veto. That is the comparison C and D would make, and they were not run.
+
+**Cost.**
+- **Actual:** $2.3349 for 283 calls, as the run's spend guard reported (`meta.ai.spent_usd`). That is $0.0083 per call.
+- **Tokens:** output averaged 318 tokens per call, against 220 in the pilot. The cache was written 3 times (the run has
+  three rounds of looks, and the cache entry lasts 5 minutes) and read 280 times.
+- **Against the estimate:** about $1.80 had been expected, from the pilot's cost per call.
+- **Total API spend so far:** pilot $0.4792, re-run $0.0206, this run $2.3349; $2.84 in all.
+
+Run outputs: `outputs/dev_trials/145307f-full-F/` (local: `decisions.sqlite`, `summary.json`, `ai.json`, `tables.md`,
+`rescored.json`).
