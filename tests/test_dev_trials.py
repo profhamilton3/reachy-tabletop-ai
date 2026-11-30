@@ -471,7 +471,9 @@ def test_a_script_that_runs_the_grading_without_the_main_guard_stops_at_once_ins
     root = Path(__file__).resolve().parents[1]
     script = tmp_path / "unguarded.py"
     script.write_text(  # the pilot's mistake: the grading runs at import, so every spawned worker runs it again
+        "import multiprocessing\n"
         "import sys\n"
+        "multiprocessing.set_start_method('spawn', force=True)  # macOS's default; Linux (CI) would fork\n"
         f"sys.path[:0] = [{str(root / 'scripts')!r}, {str(root / 'src')!r}]\n"
         "import grade_part_perception as g\n"
         "g.run_jobs([('x' * 200000,)] * 64, 2)  # large queued jobs: what left Python 3.10's pool waiting\n")
