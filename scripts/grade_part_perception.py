@@ -14,8 +14,9 @@ run's frames of TALL parts (a defocused short part is held out).
 import argparse
 import json
 import math
+import os
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait
 from pathlib import Path
 
 import cv2
@@ -327,9 +328,33 @@ def make_jobs(cases: Path, only: str | None = None, calibrate: bool = True, vari
     return jobs
 
 
+#: Seconds the worker processes get to start and answer before the run stops (they answer in a few seconds).
+WORKER_START_S = 120.0
+WORKERS_DID_NOT_START = (
+    "the grading's worker processes did not start: each one imports the script that started the run (macOS starts "
+    "them with 'spawn'), so a script that runs the grading outside `if __name__ == \"__main__\":` runs it again in "
+    "every worker, which then fails. Put the call under that guard, or run the repo's script itself. Stopped before "
+    "any job was queued.")
+
+
+def check_workers_start(pool: ProcessPoolExecutor, workers: int, timeout_s: float = WORKER_START_S) -> None:
+    """Each worker answers a tiny probe before any job is queued, or the run stops (SystemExit). Without it, workers
+    that die as they start, as above, leave Python 3.10's pool waiting for ever with large jobs queued for them (the
+    pilot of 2026-11-30 stalled 12 hours at 0% CPU); with only the probes queued, the pool reports them broken."""
+    probes = [pool.submit(os.getpid) for _ in range(workers)]
+    done, pending = wait(probes, timeout=timeout_s)
+    if not pending and all(probe.exception() is None for probe in done):
+        return
+    pool.shutdown(wait=False, cancel_futures=True)
+    for process in list((getattr(pool, "_processes", None) or {}).values()):  # a worker that hangs is stopped too
+        process.terminate()
+    raise SystemExit(WORKERS_DID_NOT_START)
+
+
 def run_jobs(jobs: list, workers: int = 6) -> list:
-    if workers > 1:
+    if workers > 1 and jobs:
         with ProcessPoolExecutor(workers) as pool:
+            check_workers_start(pool, workers)
             return list(pool.map(grade_one, jobs, chunksize=2))
     return [grade_one(job) for job in jobs]
 

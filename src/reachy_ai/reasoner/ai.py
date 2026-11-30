@@ -1,7 +1,7 @@
 """The AI reasoner: configurations C, D and F (#83, part of #80).
 
-C is the AI alone. D is the AI with the twin's feasibility block. F is D with configuration E run first, and E is a
-refusal-only veto: it can turn F's answer into a refusal, and into nothing else.
+C is the AI given the spec and the rules in prose (prompt_v2). D is C with the twin's feasibility block. F is D with
+configuration E run first: E's refusal and E's remeasure stand without a call, so F never commits when E does not.
 
 EVENT-LEVEL ONLY: ONE CALL PER OBSERVATION, AT MOST 3 PER CASE
 One API call for one observation (request) under one configuration, whatever came back: never per frame and never
@@ -12,9 +12,14 @@ the first look and the rules' max_reobservations (2: three calls) under one conf
 no call, so it can only be stricter than three calls. A repeated trial needs a new case_id. `decide_once()` enforces
 both limits against the DecisionStore and is the way to call from an application.
 
-NOTHING MEASURED, NO CALL
-With no measured height, width, hole state or orientation, C, D and F refuse insufficient_evidence without calling
-the provider: the AI never decides from the expected design or the kind alone.
+NOTHING MEASURED, NO CALL: A RE-LOOK (owner, 2026-11-30)
+With no measured height, width, hole state or orientation there is nothing for the AI to judge, and it never decides
+from the expected design or the kind alone. So no call is made: the decision is remeasure with the reason "no
+observation measurements", routed as E routes a remeasure (reobserve while reobservation_count is below
+max_reobservations, refer after). This is a deterministic guard, the same for C, D and F; in F, E (run first)
+already asks to remeasure, so F is E's decision. One exception keeps the guard from ever acting on a cell that is not
+ready (a re-look moves the head): with health.cell_ready false the decision stays the refusal insufficient_evidence,
+still without a call.
 
 OFF BY DEFAULT, on the pattern of reachy-1-2-sim web/panel_language.py
 With REACHY_AI_REASONER unset there is no reasoner and nothing leaves the machine. The anthropic package is optional
@@ -34,13 +39,12 @@ Health, the expected design, the look count and the observation E reads; in D an
 feasibility. Never the case, instance, lot, request or bundle names (an instance name states the design), the split,
 the input source or the injected degradation names.
 
-F, precisely
-E runs first. If E refuses, F is that refusal and no call is made. Otherwise the AI is asked (unless nothing was
-measured). If E asked for a remeasure, F is E's remeasure decision, with its route and reasons, and the AI's answer
-is recorded as a further reason, whatever it was: F never commits when E does not. A call that gives no usable answer
-is still reasoner_invalid. When E commits, F is the AI's answer: E's own disposition never replaces it, and a
-disagreement between two committed dispositions is not a veto. In D and F, E's twin gate (R9) checks the AI's
-destination.
+F, precisely (owner, 2026-11-30)
+E runs first. If E refuses, F is that refusal and no call is made. If E asks to remeasure (route reobserve or refer),
+F is E's decision, with its route and reasons, and no call is made: the model's answer could not change it, so F never
+commits when E does not. Only when E commits is the AI asked (unless nothing was measured, above); F is then the AI's
+answer: E's own disposition never replaces it, and a disagreement between two committed dispositions is not a veto. A
+call that gives no usable answer is reasoner_invalid. In D and F, E's twin gate (R9) checks the AI's destination.
 
 The prompt is config/disposition/prompt_v*.md followed by the specification's designs and tolerances; prompt_v2 by
 default (docs/REASONER_PROMPT.md). It is not tuned on any case, and may not be until the split is frozen (#80 gate 1).
@@ -107,6 +111,9 @@ REPLY_SCHEMA = {
 }
 
 AI_RULE_ID = "AI"
+#: The deterministic re-look when nothing was measured (no call).
+NO_MEASUREMENT_RULE_ID = "AI_NO_MEASUREMENT"
+NO_MEASUREMENT_WHY = "no observation measurements"
 RAW_REPLY_RULE_ID = "AI_REPLY"
 #: The call's token and cache use, as JSON (USAGE_FIELDS, and the cache entry asked for).
 USAGE_RULE_ID = "AI_USAGE"
@@ -341,10 +348,19 @@ class AIReasoner:
             first = veto.reasons[0]
             why = f"E veto ({veto.refusal}), so the AI reasoner was not called: {first.text}"
             return decision(None, veto.refusal, [c.Reason(first.rule_id, why)])
+        if veto is not None and veto.disposition == "remeasure":
+            stands = c.Reason(AI_RULE_ID, "E asks to remeasure, so E's decision stands and the AI reasoner was not "
+                                          "called.")
+            return decision("remeasure", None, [*veto.reasons, stands], route=veto.remeasure_route)
         if _nothing_measured(request.observation):
-            why = ("There are no observation measurements: height, width, hole state and orientation are all "
-                   "unmeasured, so the AI reasoner was not called. Refer.")
-            return decision(None, "insufficient_evidence", [c.Reason(AI_RULE_ID, why)])
+            if not request.health.cell_ready:
+                why = (f"There are {NO_MEASUREMENT_WHY}, and the cell is not ready, so neither a re-look nor the AI "
+                       "reasoner. Refer.")
+                return decision(None, "insufficient_evidence", [c.Reason(NO_MEASUREMENT_RULE_ID, why)])
+            route, more = _remeasure_route(request, policy)
+            why = (f"There are {NO_MEASUREMENT_WHY} (height, width, hole state and orientation all unmeasured), so "
+                   f"the AI reasoner was not called. {more}")
+            return decision("remeasure", None, [c.Reason(NO_MEASUREMENT_RULE_ID, why)], route=route)
 
         try:
             reply = self.provider.complete(system, user)
@@ -368,11 +384,6 @@ class AIReasoner:
             return decision(None, "reasoner_invalid",
                             [c.Reason(AI_RULE_ID, f"The AI reasoner's reply cannot be used ({exc}). Refer."), kept])
 
-        if veto is not None and veto.disposition == "remeasure":
-            proposed = c.Reason(AI_RULE_ID, f"The AI reasoner proposed {answer} (confidence {confidence:.2f}). E asks "
-                                            "to remeasure, so E's decision stands.")
-            return decision("remeasure", None, [*veto.reasons, proposed, kept], route=veto.remeasure_route)
-
         said = c.Reason(AI_RULE_ID, f"The AI reasoner answered {answer} (confidence {confidence:.2f}).")
         if answer in REFUSAL_ANSWERS:
             return decision(None, answer, [said, kept], confidence)
@@ -388,12 +399,17 @@ class AIReasoner:
                 gate_notes.append(c.Reason(gate_id, why))
         route = None
         if answer == "remeasure":
-            limit, done = policy.rules.max_reobservations, request.reobservation_count
-            route = "reobserve" if done < limit else "refer"
-            more = (f"Re-observation {done + 1} of {limit}." if done < limit else
-                    f"Already re-observed {done} times (limit {limit}): refer for human measurement.")
+            route, more = _remeasure_route(request, policy)
             said = c.Reason(AI_RULE_ID, f"{said.text} {more}")
         return decision(answer, None, [said, *gate_notes, kept], confidence, route)
+
+
+def _remeasure_route(request: c.Request, policy: p.Policy) -> tuple[str, str]:
+    """A remeasure's route as E's: reobserve below the re-observation limit, refer at it; and the words for it."""
+    limit, done = policy.rules.max_reobservations, request.reobservation_count
+    if done < limit:
+        return "reobserve", f"Re-observation {done + 1} of {limit}."
+    return "refer", f"Already re-observed {done} times (limit {limit}): refer for human measurement."
 
 
 def _nothing_measured(observation: c.Observation) -> bool:

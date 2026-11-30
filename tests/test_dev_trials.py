@@ -6,6 +6,7 @@ import csv
 import json
 import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -385,3 +386,98 @@ def test_a_held_out_look_stops_the_run_before_any_case_is_chosen():
     renders = SimpleNamespace(rows={("f", 0.0): row})
     with pytest.raises(SystemExit, match="held-out entry ho_holed_block_lying"):
         trials.candidates(renders, [("f", 0.0)], policy)
+
+
+# ---------------------------------------------------------------- choosing cases, the spend guard
+
+def test_case_id_keeps_exactly_the_named_development_cases(layout, tmp_path):
+    keep = ["black/up_221_r2c2", "black/up_221_r2c2/injected_cell_not_ready"]
+    args = ["--case-id", keep[0], "--case-id", keep[1]]
+    out, _, figures = ai_run(layout, tmp_path, Stub(), "--ai", "C,F", "--max-calls", "12", *args)
+    assert sorted(x["case_id"] for x in figures["cases"]) == sorted(keep)
+    assert {case for case, _ in decisions(out)} == set(keep)  # A, B and E: the same cases
+    cases, _ = layout
+    with pytest.raises(SystemExit, match="not a development case"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--workers", "1", "--no-blur",
+                     "--case-id", "black/nothing_here"])
+    with pytest.raises(SystemExit, match="give one"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--case-id", keep[0], "--sample", "2",
+                     "--seed", "1"])
+
+
+class PricedStub(Stub):
+    model = "claude-opus-5-5"  # priced; each reply's usage (Stub) costs 500*4e-6 + 900*20e-6 + 3000*0.2e-6
+
+
+PER_CALL = 500 * 4e-6 + 900 * 20e-6 + 3000 * 0.2e-6
+MOST_PER_CALL = trials.MAX_INPUT_TOKENS * 5e-6 + trials.ai.MAX_TOKENS * 20e-6
+
+
+def test_the_spend_guard_stops_before_a_call_that_could_pass_the_limit_and_keeps_what_was_decided(layout, tmp_path):
+    limit = MOST_PER_CALL + PER_CALL * 1.5  # room for two calls, not three
+    stub = PricedStub()
+    with pytest.raises(SystemExit, match="spend guard"):
+        ai_run(layout, tmp_path, stub, "--ai", "C", "--max-calls", "15", "--max-usd", str(limit))
+    assert len(stub.users) == 2
+    with sqlite3.connect(tmp_path / "run" / "decisions.sqlite") as conn:
+        assert conn.execute("SELECT count(*) FROM decisions WHERE configuration = 'C'").fetchone()[0] == 2
+
+
+def test_the_spend_guard_prices_each_reply_and_counts_one_without_usage_at_the_most():
+    guard = trials.SpendGuard(PricedStub(), 10.0)
+    guard.complete("system", json.dumps({}))
+    assert guard.spent_usd == pytest.approx(PER_CALL) and guard.unpriced == 0
+
+    class NoUsage(PricedStub):
+        def complete(self, system, user):
+            return trials.ai.Reply(super().complete(system, user).text, "end_turn")
+
+    guard = trials.SpendGuard(NoUsage(), 10.0)
+    guard.complete("system", json.dumps({}))
+    assert guard.spent_usd == pytest.approx(MOST_PER_CALL) and guard.unpriced == 1
+    with pytest.raises(SystemExit, match="no price for the model model-stub"):
+        trials.SpendGuard(Stub(), 10.0)
+
+
+def test_a_run_records_its_spend(layout, tmp_path):
+    stub = PricedStub()
+    _, summary, figures = ai_run(layout, tmp_path, stub, "--ai", "C", "--max-calls", "15", "--max-usd", "50")
+    assert summary["meta"]["ai"]["max_usd"] == 50.0 and figures["max_usd"] == 50.0
+    assert summary["meta"]["ai"]["spent_usd"] == pytest.approx(len(stub.users) * PER_CALL, abs=1e-6)
+    cases, _ = layout
+    with pytest.raises(SystemExit, match="--max-usd is a positive limit"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--max-usd", "1"])
+
+
+# ---------------------------------------------------------------- worker processes (the pilot's stall)
+
+def test_main_refuses_to_run_inside_a_worker_process(tmp_path, monkeypatch):
+    assert trials.in_a_worker() is False  # pytest's own process
+    monkeypatch.setattr(trials.multiprocessing, "parent_process", lambda: object())
+    with pytest.raises(SystemExit, match="inside a worker process"):
+        trials.main(["--cases", str(tmp_path), "--out", str(tmp_path / "r")], provider=Stub())
+    assert not (tmp_path / "r").exists()
+
+
+def test_a_healthy_pool_passes_the_start_check():
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(2) as pool:
+        trials.grader.check_workers_start(pool, 2, timeout_s=60)
+        assert pool.submit(abs, -3).result(timeout=60) == 3
+
+
+def test_a_script_that_runs_the_grading_without_the_main_guard_stops_at_once_instead_of_waiting(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    script = tmp_path / "unguarded.py"
+    script.write_text(  # the pilot's mistake: the grading runs at import, so every spawned worker runs it again
+        "import multiprocessing\n"
+        "import sys\n"
+        "multiprocessing.set_start_method('spawn', force=True)  # macOS's default; Linux (CI) would fork\n"
+        f"sys.path[:0] = [{str(root / 'scripts')!r}, {str(root / 'src')!r}]\n"
+        "import grade_part_perception as g\n"
+        "g.run_jobs([('x' * 200000,)] * 64, 2)  # large queued jobs: what left Python 3.10's pool waiting\n")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=180,
+                          cwd=tmp_path)
+    assert done.returncode != 0
+    assert "worker processes did not start" in done.stderr
