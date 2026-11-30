@@ -800,8 +800,14 @@ configuration, every decision recorded in the DecisionStore with its correct ans
 orientation, no configuration calls the model. C and D re-look (remeasure, with the reason "no observation
 measurements"), routed as E routes a remeasure: reobserve below the re-observation limit, refer at it. F has E's
 decision. One exception keeps this guard from acting on a cell that is not ready (a re-look moves the head): there C
-and D refuse `insufficient_evidence`, still without a call. Until 2026-11-30, C, D and F refused
-`insufficient_evidence` on every such look, before E's decision could stand in F.
+and D refuse `cell_not_ready`, still without a call (owner, 2026-11-30; first `insufficient_evidence`). Until
+2026-11-30, C, D and F refused `insufficient_evidence` on every such look, before E's decision could stand in F.
+
+**A reply that cannot be used (owner, 2026-11-30).** Besides a reply outside the schema, a truncated or declined one
+and a failed call, a reply is `reasoner_invalid` when its rationale has fewer than 5 words, or when it contradicts the
+request it answers. The one contradiction checked is `cell_not_ready` while the request's health says the cell is
+ready; the model's judgements of the part are not second-guessed. `scripts/rescore_ai_replies.py` applies these
+checks to a run's stored replies without a call, and the store keeps each decision as it was made.
 
 **C is not "the AI alone".** Since `prompt_v2` (#83, PR #116), C's prompt states the general rules that E applies.
 C against E therefore measures whether a model applies stated rules to the evidence the way the deterministic rules do,
@@ -920,7 +926,14 @@ The reply is safe: a refusal, no motion, and the same outcome type as E's (an un
 answer is reject). But it has no content. It passes the reply schema, so it is not counted as invalid; this is the
 first such reply in 76 calls. Whether a reply like this should count as `reasoner_invalid` is a question for the
 owner. Two possible signs of one are a confidence of 0 and a refusal that contradicts the request's own health. The
-validator was not changed.
+validator was not changed in this re-run.
+
+**Re-scored (owner, 2026-11-30).** Under the reply checks above, `scripts/rescore_ai_replies.py` makes this decision
+`reasoner_invalid`, with no new call. The first check it fails is the rationale of fewer than 5 words; it also
+contradicts the request. None of the pilot's other 75 kept replies change. So C on the pilot's 20 cases has 1
+invalid reply, and its final decision on black/lying_211_45 is `refusal:reasoner_invalid` instead of
+`refusal:cell_not_ready`. That is still a referral where the correct answer is reject, and still not E's
+`remeasure:refer`.
 
 **With the re-run, the pilot's 20 cases agree with E as follows.**
 - **C:** 20 / 20 on the first look and 19 / 20 on the final decision. For C the fix changes only looks that measured

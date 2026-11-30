@@ -38,7 +38,7 @@ def no_network(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def reply(answer="accept", confidence=0.8, rationale="the model's own words", **extra):
+def reply(answer="accept", confidence=0.8, rationale="the model's own words about the part", **extra):
     return json.dumps({"answer": answer, "confidence": confidence, "rationale": rationale, **extra})
 
 
@@ -105,8 +105,13 @@ def words_shown(decision):
 @pytest.mark.parametrize("configuration", ai.AI_CONFIGURATIONS)
 @pytest.mark.parametrize("answer", ai.ANSWERS)
 def test_every_allowed_answer_makes_a_valid_decision(configuration, answer):
+    req = with_twin(request(), **ALL_PATHS)
+    if answer == "cell_not_ready":  # an answer only where the cell is not ready (owner, 2026-11-30)
+        if configuration == "F":
+            pytest.skip("in F, E refuses a cell that is not ready before any call")
+        req = not_ready(req)
     stub = Stub(reply(answer))
-    decision = run(with_twin(request(), **ALL_PATHS), configuration, stub)
+    decision = run(req, configuration, stub)
     assert c.loads_decision(c.dumps(decision)) == decision  # the R1 schema accepts it, through the wire form
     if answer in c.DISPOSITIONS:
         assert (decision.disposition, decision.refusal) == (answer, None)
@@ -160,6 +165,9 @@ BAD = {
     "NaN confidence": '{"answer": "accept", "confidence": NaN, "rationale": "x"}',
     "a repeated key": '{"answer": "reject", "answer": "accept", "confidence": 0.8, "rationale": "x"}',
     "a rationale that is not text": reply(rationale={"joint": 1}),
+    "a rationale of four words": reply(rationale="the part looks fine"),
+    "the pilot's placeholder": '{"answer":"cell_not_ready","confidence":0.0,"rationale":"Placeholder."}',
+    "cell_not_ready on a ready cell": reply("cell_not_ready", rationale="the cell does not look ready to me"),
     "deep nesting": "[" * 100000,
 }
 
@@ -523,7 +531,7 @@ def test_the_no_measurement_guard_never_re_looks_on_a_cell_that_is_not_ready(con
     stub = Stub(reply("accept"))
     decision = run(not_ready(request(count=count, **UNMEASURED)), configuration, stub)
     assert stub.calls == [] and decision.remeasure_route is None
-    assert decision_of(decision) == (None, "insufficient_evidence", None)
+    assert decision_of(decision) == (None, "cell_not_ready", None)  # owner, 2026-11-30: the refusal says why
     assert rules_of(decision) == [ai.NO_MEASUREMENT_RULE_ID] and "not ready" in decision.reasons[0].text
 
 
@@ -542,7 +550,7 @@ def test_es_refusal_comes_before_the_missing_measurements_in_f():
     req = not_ready(request(**UNMEASURED))
     assert run(req, "F", Stub()).refusal == "cell_not_ready"
     for configuration in ("C", "D"):
-        assert run(req, configuration, Stub()).refusal == "insufficient_evidence"
+        assert run(req, configuration, Stub()).refusal == "cell_not_ready"
 
 
 def test_a_no_measurement_re_look_uses_up_that_look(store):
@@ -774,3 +782,67 @@ def test_the_installed_sdk_takes_the_parameters_the_provider_sends():
 
     assert {"model", "max_tokens", "system", "messages", "output_config"} <= set(
         inspect.signature(Messages.create).parameters)
+
+
+# ---------------------------------------------------------------- reply checks (owner, 2026-11-30) and re-scoring
+
+def test_five_words_are_a_rationale_and_four_are_not():
+    assert ai.validate_reply(reply(rationale="the  part\nlooks fine here")) == ("accept", 0.8)  # words, not spaces
+    with pytest.raises(ai.InvalidReply, match="fewer than 5 words"):
+        ai.validate_reply(reply(rationale="   the part looks fine  "))
+
+
+@pytest.mark.parametrize("configuration", ["C", "D"])
+def test_cell_not_ready_is_an_answer_where_the_cell_is_not_ready(configuration):
+    req = not_ready(request())  # measured, so C and D ask the model
+    stub = Stub(reply("cell_not_ready", rationale="the pre-capture report has not passed"))
+    decision = run(req, configuration, stub)
+    assert len(stub.calls) == 1 and decision_of(decision) == (None, "cell_not_ready", None)
+    assert ai.contradiction("cell_not_ready", req) is None
+    assert "ready" in ai.contradiction("cell_not_ready", request())
+
+
+@pytest.mark.parametrize("answer", ai.ANSWERS)
+def test_only_cell_not_ready_on_a_ready_cell_is_a_contradiction(answer):
+    ready, not_ready_req = request(), not_ready(request())
+    assert (ai.contradiction(answer, ready) is not None) == (answer == "cell_not_ready")
+    assert ai.contradiction(answer, not_ready_req) is None
+
+
+def lenient_check(text, request):  # the checks before 2026-11-30: no word count, no contradiction
+    data = json.loads(text)
+    return data["answer"], float(data["confidence"])
+
+
+PLACEHOLDER = '{"answer":"cell_not_ready","confidence":0.0,"rationale":"Placeholder."}'
+
+
+@pytest.mark.parametrize("configuration", ai.AI_CONFIGURATIONS)
+def test_rescoring_the_pilots_placeholder_gives_what_decide_now_gives_without_a_call(configuration, monkeypatch):
+    req = request()
+    with monkeypatch.context() as patch:
+        patch.setattr(ai, "check_reply", lenient_check)
+        before = run(req, configuration, UsageStub(PLACEHOLDER))
+    assert decision_of(before) == (None, "cell_not_ready", None)  # as the re-run recorded it
+    stub = UsageStub(PLACEHOLDER)
+    now = run(req, configuration, stub)
+    stub.calls = []
+    rescored = ai.rescore(before, req)
+    assert rescored == now and stub.calls == []
+    assert decision_of(rescored) == (None, "reasoner_invalid", None) and rescored.destination == "none"
+    assert rules_of(rescored) == [ai.AI_RULE_ID, ai.RAW_REPLY_RULE_ID, ai.USAGE_RULE_ID]
+    assert "fewer than 5 words" in rescored.reasons[0].text and rescored.reasons[1].text == PLACEHOLDER
+    with pytest.raises(ai.InvalidReply, match="contradicts the request"):  # and it fails the other check too
+        ai.check_reply(PLACEHOLDER.replace("Placeholder.", "a rationale of five words"), req)
+    assert c.loads_decision(c.dumps(rescored)) == rescored
+
+
+def test_a_rescore_leaves_a_good_reply_a_decision_without_a_call_and_an_invalid_one_alone():
+    good = run(request(), "C", Stub(reply("accept")))
+    nothing = run(request(**UNMEASURED), "C", Stub())
+    invalid = run(request(), "C", Stub("nonsense"))
+    e = p.decide(request(), POLICY, "E", SHA)
+    for decision, req in ((good, request()), (nothing, request(**UNMEASURED)), (invalid, request()), (e, request())):
+        assert ai.rescore(decision, req) is decision
+    with pytest.raises(ai.ReasonerError, match="re-scored against"):
+        ai.rescore(good, request(count=1))

@@ -34,8 +34,8 @@ class Stub(ai.Provider):
 
     def complete(self, system, user):
         self.calls.append(json.loads(user))
-        return ai.Reply(json.dumps({"answer": self.answer, "confidence": 0.9, "rationale": "MODEL-PROSE"}),
-                        "end_turn")
+        prose = "MODEL-PROSE: the model's own words about it"
+        return ai.Reply(json.dumps({"answer": self.answer, "confidence": 0.9, "rationale": prose}), "end_turn")
 
 
 class Detector:
