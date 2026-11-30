@@ -781,3 +781,27 @@ The 12 looks, with their final decisions in this run (rule, and the number of re
   - From `sweep_yaw_left_5`, PART221 on r1c3 reads occluded and is not measured (3 cases, R10).
 - **Lying short cylinders:** the open question above.
 - **Not run:** C, D and F; the held-out set. Costs are still placeholders.
+
+---
+
+# The AI configurations: definitions (owner, 2026-11-29)
+
+The first three runs decided with A, B and E only. From the pilot on, the AI configurations decide the same looks
+through `scripts/run_dev_trials.py --ai` (one API call per look at most, at most three looks per case and
+configuration, every decision recorded in the DecisionStore with its correct answer as it is made). What each one is:
+
+| configuration | what decides | what the model is given |
+|---|---|---|
+| **C** | **the AI given the spec and the rules in prose, `prompt_v2`** | the prompt (`config/disposition/prompt_v2.md`: the abstention conditions in general terms, in E's order), the spec's designs and tolerances, and the request: health, expected design, look count, observation |
+| D | C, plus the twin's feasibility block; E's twin gate checks the AI's destination | as C, plus `twin.path_feasibility` (null in every development request so far: there is no twin block in the sim trials) |
+| F | D with E run first as a refusal-only veto: if E refuses, no call is made; if E asks to remeasure, E's decision stands and the AI's answer is recorded as a reason | as D |
+
+**C is not "the AI alone".** Since `prompt_v2` (#83, PR #116), C's prompt states the general rules that E applies.
+C against E therefore measures whether a model applies stated rules to the evidence the way the deterministic rules do,
+not whether it finds them unaided. `prompt_v1` (the spec, with no rules) stays selectable for an unaided C.
+`docs/REASONER_PROMPT.md` has the reasons.
+
+**The model and the call.** `claude-opus-5-5`, effort `medium`, `max_tokens` 16000, the reply constrained to
+`ai.REPLY_SCHEMA`. The system prompt (prompt and spec block, the same bytes for every request) is marked for the API's
+5-minute prompt cache. The caching changes only the price. Each call's token and cache use is kept with its decision
+as the reason `AI_USAGE`.

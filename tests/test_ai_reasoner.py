@@ -594,11 +594,16 @@ class _Client:
         self.messages = self
         _Client.made.append(self)
 
+    usage = {"input_tokens": 530, "output_tokens": 812, "cache_creation_input_tokens": 0,
+             "cache_read_input_tokens": 3100}
+
     def create(self, **kwargs):
         self.requests.append(kwargs)
         response = type("Response", (), {})()
         response.content = [_Block("thinking", "not part of the reply"), _Block("text", reply())]
         response.stop_reason = "end_turn"
+        if _Client.usage is not None:
+            response.usage = type("Usage", (), dict(_Client.usage, service_tier="standard"))()
         return response
 
     def __enter__(self):
@@ -626,8 +631,70 @@ def test_the_provider_sends_one_request_with_no_retry_and_holds_no_key(monkeypat
     assert set(sent) == {"model", "max_tokens", "system", "messages", "output_config"}  # no sampling, no budget
     assert json.loads(sent["messages"][0]["content"]) == ai.model_input(request(), "C")
     assert client.closed and decision.disposition == "accept" and decision.model_id == "claude-opus-5-5"
-    for text in (caplog.text, c.dumps(decision), repr(vars(provider)), sent["system"], str(sent["messages"])):
+    for text in (caplog.text, c.dumps(decision), repr(vars(provider)), str(sent["system"]), str(sent["messages"])):
         assert SECRET not in text
+
+
+def test_the_system_prompt_is_one_cached_block_of_the_same_text(monkeypatch):
+    import anthropic
+
+    _Client.made = []
+    monkeypatch.setattr(anthropic, "Anthropic", _Client)
+    monkeypatch.setenv(ai.KEY_ENV, SECRET)
+    ai.AIReasoner(ai.AnthropicProvider()).decide(request(), POLICY, PROMPT, "C", SHA)
+    (sent,) = _Client.made[0].requests
+    assert sent["system"] == [{"type": "text", "text": ai.system_prompt(PROMPT, POLICY.spec),
+                               "cache_control": {"type": "ephemeral"}}]
+    # the user message stays plain text after the cached prefix: it differs on every request
+    assert isinstance(sent["messages"][0]["content"], str)
+
+
+def test_the_calls_usage_is_kept_last_and_changes_nothing_else(monkeypatch):
+    import anthropic
+
+    monkeypatch.setattr(anthropic, "Anthropic", _Client)
+    monkeypatch.setenv(ai.KEY_ENV, SECRET)
+    decision = ai.AIReasoner(ai.AnthropicProvider()).decide(request(), POLICY, PROMPT, "C", SHA)
+    usage = decision.reasons[-1]
+    assert usage.rule_id == ai.USAGE_RULE_ID
+    assert json.loads(usage.text) == {**_Client.usage, "cache": "ephemeral_5m"}  # counts only, no service tier
+    without = dataclasses.replace(decision, reasons=decision.reasons[:-1], model_id="model-stub")
+    assert without == run(request(), "C", Stub())  # the same decision as a provider that reports no usage
+    monkeypatch.setattr(_Client, "usage", None)  # an API reply without usage: kept as unknown counts
+    decision = ai.AIReasoner(ai.AnthropicProvider()).decide(request(case_id="case-2"), POLICY, PROMPT, "C", SHA)
+    assert json.loads(decision.reasons[-1].text) == {**dict.fromkeys(ai.USAGE_FIELDS), "cache": "ephemeral_5m"}
+
+
+class UsageStub(Stub):
+    def complete(self, system, user):
+        got = super().complete(system, user)
+        return ai.Reply(got.text, got.stop_reason, {"input_tokens": 1, "output_tokens": 2,
+                                                    "cache_creation_input_tokens": 3, "cache_read_input_tokens": 4,
+                                                    "cache": "ephemeral_5m"})
+
+
+@pytest.mark.parametrize("configuration, req, text, stop", [
+    ("C", request(), reply("accept"), "end_turn"),
+    ("C", request(), "not json", "end_turn"),
+    ("C", request(), reply("accept"), "max_tokens"),
+    ("D", with_twin(request(), left_tray=False, right_tray=True, rework_tray=True), reply("accept"), "end_turn"),
+    ("F", blurred(request()), reply("accept"), "end_turn"),
+    ("F", request(), reply("spec_unknown"), "end_turn"),
+])
+def test_on_every_path_with_a_reply_the_usage_is_one_more_reason_at_the_end(configuration, req, text, stop):
+    plain = run(req, configuration, Stub(text, stop))
+    counted = run(req, configuration, UsageStub(text, stop))
+    assert counted.reasons[:-1] == plain.reasons and counted.reasons[-1].rule_id == ai.USAGE_RULE_ID
+    assert dataclasses.replace(counted, reasons=plain.reasons) == plain
+    assert c.loads_decision(c.dumps(counted)) == counted
+
+
+def test_no_call_no_usage():
+    for req, configuration in ((not_ready(request()), "F"), (request(**UNMEASURED), "C")):
+        decision = run(req, configuration, UsageStub())
+        assert ai.USAGE_RULE_ID not in rules_of(decision)
+    failed = run(request(), "C", UsageStub(error=RuntimeError("down")))
+    assert failed.refusal == "reasoner_invalid" and ai.USAGE_RULE_ID not in rules_of(failed)
 
 
 def test_without_a_key_the_provider_makes_no_client(monkeypatch):

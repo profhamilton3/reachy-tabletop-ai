@@ -43,8 +43,16 @@ disagreement between two committed dispositions is not a veto. In D and F, E's t
 destination.
 
 The prompt is config/disposition/prompt_v*.md followed by the specification's designs and tolerances; prompt_v2 by
-default (docs/REASONER_PROMPT.md). Neither version has been run against or tuned on any case, and none may be until
-the split is frozen (#80 gate 1).
+default (docs/REASONER_PROMPT.md). It is not tuned on any case, and may not be until the split is frozen (#80 gate 1).
+
+PROMPT CACHING (owner, 2026-11-29)
+The system prompt is the same bytes for every request, so it is sent as one text block marked for the API's prompt
+cache (5-minute entry). The model reads the same prompt either way: caching changes the price of a call, never what is
+sent or decided. What a call used comes back in the reply's usage and is kept with the decision as the reason
+USAGE_RULE_ID, a JSON object of token counts (input, output, cache write, cache read). The disposition_decision.v1
+contract has no metadata field, so the usage travels as a reason, like the raw reply. Like the raw reply it is
+written by this module, it is not a reason for the decision, and a viewer does not show it as one (METADATA_RULE_IDS).
+A provider that reports no usage, such as a test stub, adds no such reason.
 
 No motion and no SDK. The only network use is AnthropicProvider.complete().
 """
@@ -100,7 +108,17 @@ REPLY_SCHEMA = {
 
 AI_RULE_ID = "AI"
 RAW_REPLY_RULE_ID = "AI_REPLY"
+#: The call's token and cache use, as JSON (USAGE_FIELDS, and the cache entry asked for).
+USAGE_RULE_ID = "AI_USAGE"
+#: Reasons that are the decision's record, not reasons for it: a viewer does not show them as the system's.
+METADATA_RULE_IDS = (RAW_REPLY_RULE_ID, USAGE_RULE_ID)
 EMPTY_REPLY = "(empty reply)"
+#: The system prompt's cache entry: the API's default 5-minute one. A pilot's calls come one after another, well
+#: inside it.
+CACHE_CONTROL = {"type": "ephemeral"}
+CACHE_ENTRY = "ephemeral_5m"
+#: What the usage reason keeps from the API's usage, all token counts. input_tokens is the uncached part only.
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
 class ReasonerError(RuntimeError):
@@ -213,6 +231,24 @@ def validate_reply(text: str) -> tuple[str, float]:
 class Reply:
     text: str
     stop_reason: str | None
+    #: The call's token and cache use (USAGE_FIELDS, plus "cache"), or None when the provider does not report it.
+    usage: dict | None = None
+
+
+def usage_of(response, cache: str | None) -> dict:
+    """USAGE_FIELDS from an API response's usage, a missing or non-integer count as None, and the cache entry asked
+    for. Counts only: nothing here can carry a key or a host."""
+    usage = getattr(response, "usage", None)
+    out = {}
+    for name in USAGE_FIELDS:
+        value = getattr(usage, name, None)
+        out[name] = value if isinstance(value, int) and not isinstance(value, bool) else None
+    out["cache"] = cache
+    return out
+
+
+def usage_reason(usage: dict) -> c.Reason:
+    return c.Reason(USAGE_RULE_ID, json.dumps(usage, sort_keys=True, allow_nan=False))
 
 
 class Provider:
@@ -227,7 +263,7 @@ class Provider:
 class AnthropicProvider(Provider):
     """The Messages API through the Anthropic SDK. One HTTP request per call: SDK retries are off. No
     fallback model: a configuration is measured on the model it names, and a declined request is
-    reasoner_invalid."""
+    reasoner_invalid. The system prompt is one text block marked for the prompt cache (CACHE_CONTROL)."""
 
     def __init__(self, model: str = "", timeout_s: float = DEFAULT_TIMEOUT_S) -> None:
         self.model = model or os.environ.get(MODEL_ENV, "") or DEFAULT_MODEL
@@ -244,11 +280,12 @@ class AnthropicProvider(Provider):
 
         with anthropic.Anthropic(api_key=key, max_retries=0, timeout=self.timeout_s) as client:
             response = client.messages.create(
-                model=self.model, max_tokens=MAX_TOKENS, system=system,
+                model=self.model, max_tokens=MAX_TOKENS,
+                system=[{"type": "text", "text": system, "cache_control": dict(CACHE_CONTROL)}],
                 messages=[{"role": "user", "content": user}],
                 output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": REPLY_SCHEMA}})
         text = "".join(block.text for block in response.content if block.type == "text")
-        return Reply(text=text, stop_reason=response.stop_reason)
+        return Reply(text=text, stop_reason=response.stop_reason, usage=usage_of(response, CACHE_ENTRY))
 
 
 def _failure_label(exc: BaseException) -> str:
@@ -291,11 +328,13 @@ class AIReasoner:
             hashes = dataclasses.replace(policy.hashes(), prompt_sha256=prompt.sha256)
             self._called.setdefault(claim, set()).add(request.request_id)
 
+        record: list[c.Reason] = []  # the call's usage, once there is a reply: kept last, whatever is decided
+
         def decision(disposition, refusal, reasons, confidence=None, route=None):
             return c.Decision(
                 request_id=request.request_id, configuration=configuration, disposition=disposition,
                 refusal=refusal, remeasure_route=route,
-                destination=p.destination_for(disposition), reasons=tuple(reasons), confidence=confidence,
+                destination=p.destination_for(disposition), reasons=(*reasons, *record), confidence=confidence,
                 policy=hashes, model_id=self.model, code_sha=code_sha, adjudication=None)
 
         if veto is not None and veto.refusal is not None:
@@ -315,6 +354,8 @@ class AIReasoner:
             return decision(None, "reasoner_invalid",
                             [c.Reason(AI_RULE_ID, f"The AI reasoner gave no reply ({label}). Refer.")])
 
+        if reply.usage is not None:
+            record.append(usage_reason(reply.usage))
         raw = reply.text.encode("utf-8", "replace").decode("utf-8")
         kept = c.Reason(RAW_REPLY_RULE_ID, raw or EMPTY_REPLY)
         try:

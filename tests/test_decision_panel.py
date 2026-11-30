@@ -567,3 +567,16 @@ def test_a_policy_file_broken_by_an_edit_stops_decisions_with_a_message(make_vie
 def test_reading_an_unknown_decision_or_bundle_gives_a_plain_error(viewer):
     assert viewer.get("/api/disposition/decisions/1").status_code == 409
     assert viewer.get("/api/disposition/decisions/1/bundle.zip").status_code == 410
+
+
+def test_the_panel_shows_neither_the_raw_reply_nor_the_calls_usage_as_a_reason():
+    hashes = p.load_policy(POLICY_DIR).hashes()
+    decision = c.Decision(
+        request_id="r", configuration="C", disposition="accept", refusal=None, remeasure_route=None,
+        destination="left_tray", confidence=0.9,
+        policy=c.PolicyHashes(**{**hashes.to_dict(), "prompt_sha256": "0" * 64}),
+        model_id="model-stub", code_sha="abcdef1", adjudication=None,
+        reasons=(c.Reason(ai.AI_RULE_ID, "answered accept"), c.Reason(ai.RAW_REPLY_RULE_ID, "MODEL-PROSE"),
+                 c.Reason(ai.USAGE_RULE_ID, json.dumps({"input_tokens": 1}))))
+    view = panel.decision_view(decision)
+    assert [r["rule_id"] for r in view["reasons"]] == [ai.AI_RULE_ID] and view["raw_reply_kept"] is True
