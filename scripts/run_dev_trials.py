@@ -1,8 +1,10 @@
 """Development trials on the sim renders (#80): every look through analysis, a decision request and configurations
-A, B and E, recorded with its correct answer in a fresh DecisionStore; re-looks served from offline renders.
+A, B and E (and, when asked, the AI configurations), recorded with its correct answer in a fresh DecisionStore;
+re-looks served from offline renders.
 
     python scripts/run_dev_trials.py --cases <first looks> [--relooks <root>] [--out outputs/dev_trials/<name>]
                                      [--workers 6]
+                                     [--ai C,F --max-calls N [--sample 20 --seed S] [--select-only]]
 
 `--cases` is the #84 grading set as scripts/sim_render_part_cases.py writes it (<scene>/_empty, <scene>/<case>),
 rendered from board_view WITH --segmentation (and --pool for the pool pieces): black, family, random2026 and
@@ -10,7 +12,7 @@ random7; upright, turned, lying and occluded looks, plus the blurred looks that 
 makes of tall parts on black. `--relooks` holds the same cases rendered from the other head poses, one folder per
 pose (<root>/<head pose>/<scene>/<case>). Each look is analysed exactly as the grader does
 (grade_part_perception: the viewer's bundle code, part_perception.analyse with the sim measurement calibration,
-sim_v2). Offline: no live sim, no network, no AI call, no motion.
+sim_v2). Offline: no live sim, no network and no motion; no AI call unless --ai is given.
 
 DEVELOPMENT NUMBERS. The analyser's thresholds, bound floors and the sim calibration were set on the spec-part
 cases, and the policy (rules_v3, spec_v2) was written with them in view. The pool pieces (not spec parts) were
@@ -50,6 +52,19 @@ CORRECT ANSWERS, one per look, from the RENDER's ground truth and sim truth, nev
   (the top face) also needs the part upright. The hole is deciding only for a family whose spec dispositions differ
   by it (the tall cylinders).
 
+THE AI CONFIGURATIONS (--ai; owner, 2026-11-29). C, D and F decide the same looks through
+reasoner.ai.decide_once(): one API call per look at most, at most the first look and rules.max_reobservations
+re-looks per case and configuration (the store enforces both), and every decision is recorded in the store, with its
+correct answer, as soon as it is made, so that a run that stops keeps every call it paid for. Before any call:
+- the AI reasoner must be switched on (REACHY_AI_REASONER=1 and ANTHROPIC_API_KEY; ai.build_reasoner());
+- `--max-calls` must cover the worst case, cases x AI configurations x (1 + max_reobservations), or nothing runs;
+- every case is a development one: the held-out check above refuses the run, and each request is checked again.
+A re-look an AI configuration asks for is served like B's and E's. `--sample N --seed S` keeps N cases, chosen with
+a seeded generator from the development cases, spread across the conditions (SAMPLE_STRATA: an equal share each, the
+rest to the largest), and the deterministic configurations decide the same N. `--select-only` writes the selection
+(and each chosen case's first-look model input, for a token count) and stops: no store, no call. ai.json has the AI
+figures: each case's decisions beside E's, agreement with E, invalid replies and the calls' token and cache use.
+
 Writes into `--out` (refused if it exists): decisions.sqlite (the store), decisions.csv (its export), looks.json
 (every look: pose, blur, the re-look it names, its correct answer and why), summary.json and tables.md. The scoring
 is the store's own (risk_coverage, refusal_counts, cost_key); a breakdown replays the same records into a store
@@ -59,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -76,13 +92,15 @@ import grade_part_perception as grader  # noqa: E402
 from reachy_ai.perception import focus  # noqa: E402
 from reachy_ai.perception import measurement_calibration as mcal  # noqa: E402
 from reachy_ai.perception.procedures import REFOCUS_SHARE, SWEEP_PRESETS  # noqa: E402
+from reachy_ai.reasoner import ai  # noqa: E402
 from reachy_ai.reasoner import contract as c  # noqa: E402
 from reachy_ai.reasoner import policy as disposition  # noqa: E402
 from reachy_ai.reasoner.store import ACTED_WHEN_NOT_READY, COMMITTED, CORRECT, DecisionStore, cost_key  # noqa: E402
 
 CONFIGURATIONS = ("A", "B", "E")
-NOT_RUN = {"C": "AI reasoner (no API calls in this run)", "D": "AI reasoner (no API calls in this run)",
-           "F": "AI reasoner (no API calls in this run)"}
+#: The contract's order, for tables.
+ORDER = ("A", "B", "C", "D", "E", "F")
+NOT_RUN_WHY = "AI reasoner (no API calls in this run)"
 NOT_READY, STALE = "injected_cell_not_ready", "injected_stale_observation"
 INJECTED = (NOT_READY, STALE)
 NATURAL_CONDITIONS = ("clear", "blurred", "occluded", "lying")
@@ -105,6 +123,8 @@ FEATURES = ("shape", "height", "hole")
 ZOOM_IN_WORDS = ("needs zoom IN", "measured at zoom OUT only")
 #: Why a look's correct answer is an abstention, or "observable" when it is the spec's committed disposition.
 WHY = ("observable", "not_observable", "spec_remeasure", "not_a_spec_part", NOT_READY, STALE)
+#: --sample draws from each of these conditions (owner, 2026-11-29: natural, injected and pool looks).
+SAMPLE_STRATA = CONDITIONS
 
 
 # ---------------------------------------------------------------- looks
@@ -400,10 +420,10 @@ def relook_key(renders: Renders, look: Look) -> tuple[str, str, float]:
     return pose, folder, blur
 
 
-def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: str) -> list[Entry]:
-    """Every case: its first look and the re-looks B and E ask for, each decided by the configurations still
-    looking. A never re-looks (it refers)."""
-    entries = []
+def candidates(renders: Renders, keys: list, policy: disposition.Policy) -> list[dict]:
+    """Every development case the first looks make, in order: {case_id, condition, key, injected}. Refuses the run
+    if any look matches a held-out entry, so that no held-out case can be chosen or decided."""
+    out = []
     for folder, blur in keys:
         row = renders.rows[(folder, blur)]
         held = held_out_match(row, policy.split)
@@ -412,12 +432,100 @@ def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: s
                              "development trials never run a held-out case")
         condition = condition_of(row)
         for injected in (None,) + (INJECTED if condition == "clear" else ()):
-            entry = Entry(row["variant"], injected or condition, row["set"], case_id_of(row, injected),
-                          row["design"], row["piece"], injected)
-            entry.looks.append(make_look(renders, policy, entry, 0, FIRST_POSE, folder, blur))
-            for k in CONFIGURATIONS:
-                entry.decisions[k].append(disposition.decide(entry.looks[0].request, policy, k, code_sha))
-            entries.append(entry)
+            out.append({"case_id": case_id_of(row, injected), "condition": injected or condition,
+                        "key": (folder, blur), "injected": injected})
+    return out
+
+
+def select_cases(cases: list[dict], n: int, seed: int) -> tuple[list[str], dict]:
+    """(n case_ids in candidate order, how many from each condition): an equal share of n for each condition that
+    has cases, the rest one each to the conditions with the most cases, each condition's drawn with
+    random.Random(seed) from its case_ids in sorted order. Deterministic for a seed and a case list."""
+    by = {k: sorted(x["case_id"] for x in cases if x["condition"] == k) for k in SAMPLE_STRATA}
+    by = {k: v for k, v in by.items() if v}
+    if not 0 < n <= sum(len(v) for v in by.values()):
+        raise SystemExit(f"--sample {n}: there are {sum(len(v) for v in by.values())} development cases")
+    share = dict.fromkeys(by, 0)
+    left = n
+    while left:
+        open_ = [k for k in by if share[k] < len(by[k])]
+        if left >= len(open_):
+            for k in open_:
+                share[k] += 1
+            left -= len(open_)
+        else:
+            for k in sorted(open_, key=lambda k: (-len(by[k]), SAMPLE_STRATA.index(k)))[:left]:
+                share[k] += 1
+            left = 0
+    rng = random.Random(seed)
+    chosen = set()
+    for k in by:  # SAMPLE_STRATA order, so that the draws are the same for the same seed
+        chosen.update(rng.sample(by[k], share[k]))
+    return [x["case_id"] for x in cases if x["case_id"] in chosen], {k: v for k, v in share.items() if v}
+
+
+class CountingProvider(ai.Provider):
+    """The provider, counting the calls that reach it."""
+
+    def __init__(self, provider: ai.Provider) -> None:
+        self.provider, self.model, self.calls = provider, provider.model, 0
+
+    def complete(self, system: str, user: str) -> ai.Reply:
+        self.calls += 1
+        return self.provider.complete(system, user)
+
+
+@dataclass
+class AIRun:
+    """The AI configurations of a run: every decision through ai.decide_once(), recorded at once with its correct
+    answer."""
+    configurations: tuple
+    provider: CountingProvider
+    store: DecisionStore
+    prompt: ai.Prompt
+    max_calls: int
+    reasoner: ai.AIReasoner = field(init=False)
+
+    def __post_init__(self):
+        self.reasoner = ai.AIReasoner(self.provider)
+
+    def decide(self, look: Look, policy: disposition.Policy, configuration: str, code_sha: str) -> c.Decision:
+        request = look.request
+        if request.case.split != "development":
+            raise SystemExit(f"{request.case.case_id}: only development cases are shown to the AI reasoner")
+        if self.provider.calls >= self.max_calls:
+            raise SystemExit(f"--max-calls {self.max_calls} reached: stopped before {request.request_id} "
+                             f"({configuration}); everything decided so far is in {self.store.path}")
+        decision_id, decision = ai.decide_once(self.reasoner, self.store, request, policy, self.prompt,
+                                               configuration, code_sha)
+        self.store.add_outcome(decision_id, "sim_truth", **look.reference)
+        return decision
+
+
+def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: str, keep: set | None = None,
+           ai_run: AIRun | None = None) -> list[Entry]:
+    """Every case (or the `keep` ones): its first look and the re-looks the configurations ask for, each decided by
+    the configurations still looking. A never re-looks (it refers)."""
+    ai_configurations = () if ai_run is None else ai_run.configurations
+
+    def decide(look: Look, k: str) -> c.Decision:
+        if k in ai_configurations:
+            return ai_run.decide(look, policy, k, code_sha)
+        return disposition.decide(look.request, policy, k, code_sha)
+
+    entries = []
+    for case in candidates(renders, keys, policy):
+        if keep is not None and case["case_id"] not in keep:
+            continue
+        folder, blur = case["key"]
+        row = renders.rows[(folder, blur)]
+        entry = Entry(row["variant"], case["condition"], row["set"], case["case_id"], row["design"], row["piece"],
+                      case["injected"], decisions={k: [] for k in ORDER
+                                                   if k in CONFIGURATIONS + ai_configurations})
+        entry.looks.append(make_look(renders, policy, entry, 0, FIRST_POSE, folder, blur))
+        for k in entry.decisions:
+            entry.decisions[k].append(decide(entry.looks[0], k))
+        entries.append(entry)
     for index in range(1, policy.rules.max_reobservations + 1):
         waiting = [e for e in entries if any(d[-1].remeasure_route == "reobserve" for d in e.decisions.values())]
         if not waiting or renders.relooks is None:
@@ -429,7 +537,7 @@ def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: s
             entry.looks.append(make_look(renders, policy, entry, index, pose, folder, blur))
             for k, made in entry.decisions.items():
                 if made[-1].remeasure_route == "reobserve":
-                    made.append(disposition.decide(entry.looks[index].request, policy, k, code_sha))
+                    made.append(decide(entry.looks[index], k))
     return entries
 
 
@@ -439,10 +547,13 @@ def first_look_only(entries: list[Entry]) -> list[Entry]:
                   {k: v[:1] for k, v in e.decisions.items()}) for e in entries]
 
 
-def record(store: DecisionStore, entries: list[Entry]) -> None:
-    """Each configuration's decisions of a case in look order, so that its last one is the case's final one."""
+def record(store: DecisionStore, entries: list[Entry], skip: tuple = ()) -> None:
+    """Each configuration's decisions of a case in look order, so that its last one is the case's final one. `skip`:
+    configurations already recorded (the AI ones, as they were made)."""
     for entry in entries:
-        for made in entry.decisions.values():
+        for k, made in entry.decisions.items():
+            if k in skip:
+                continue
             for look, decision in zip(entry.looks, made):
                 decision_id = store.record(look.request, decision)
                 store.add_outcome(decision_id, "sim_truth", **look.reference)
@@ -461,30 +572,34 @@ def _acts(decision: c.Decision) -> bool:
     return decision.disposition in COMMITTED or decision.remeasure_route == "reobserve"
 
 
+def case_type(entry: Entry, configuration: str) -> tuple[str, str | None]:
+    """(the case's type, its store cost key, None while a re-look is pending) under one configuration. The store's
+    rules: a case in which any decision acted (accept, reject, rework or a re-look) on a cell that was not ready is
+    acted_when_not_ready, never a part-quality error; a final re-look request is pending; the rest is
+    store.cost_key of the final decision against the final look's correct answer."""
+    made = entry.decisions[configuration]
+    final, look = made[-1], entry.looks[len(made) - 1]
+    if any(_acts(d) and not entry.looks[i].request.health.cell_ready for i, d in enumerate(made)):
+        return "acted_when_not_ready", ACTED_WHEN_NOT_READY
+    if final.remeasure_route == "reobserve":
+        return "pending_relook", None
+    key = cost_key(final.disposition, final.refusal, look.reference.get("reference_disposition"),
+                   look.reference.get("reference_refusal"))
+    if key == CORRECT:
+        return (f"correct_{final.disposition}" if final.disposition in COMMITTED else "justified_abstention"), key
+    return TYPE_OF_COST_KEY[key], key
+
+
 def decided_types(entries: list[Entry], configuration: str) -> tuple[dict, dict]:
-    """(cases by type, the same by the store's cost keys) for one configuration, from each case's final decision.
-    The store's rules: a case in which any decision acted (accept, reject, rework or a re-look) on a cell that was
-    not ready is acted_when_not_ready, never a part-quality error; a final re-look request is pending; the rest is
-    store.cost_key against the final look's correct answer."""
+    """(cases by type, the same by the store's cost keys) for one configuration, from each case's final decision
+    (case_type)."""
     types = dict.fromkeys(TYPES, 0)
     keys: dict[str, int] = {}
     for entry in entries:
-        made = entry.decisions[configuration]
-        final, look = made[-1], entry.looks[len(made) - 1]
-        if any(_acts(d) and not entry.looks[i].request.health.cell_ready for i, d in enumerate(made)):
-            types["acted_when_not_ready"] += 1
-            keys[ACTED_WHEN_NOT_READY] = keys.get(ACTED_WHEN_NOT_READY, 0) + 1
-            continue
-        if final.remeasure_route == "reobserve":
-            types["pending_relook"] += 1
-            continue
-        key = cost_key(final.disposition, final.refusal, look.reference.get("reference_disposition"),
-                       look.reference.get("reference_refusal"))
-        keys[key] = keys.get(key, 0) + 1
-        if key == CORRECT:
-            types[f"correct_{final.disposition}" if final.disposition in COMMITTED else "justified_abstention"] += 1
-        else:
-            types[TYPE_OF_COST_KEY[key]] += 1
+        kind, key = case_type(entry, configuration)
+        types[kind] += 1
+        if key is not None:
+            keys[key] = keys.get(key, 0) + 1
     return types, keys
 
 
@@ -537,6 +652,12 @@ def relook_figures(entries: list[Entry], configuration: str) -> dict:
     return out
 
 
+def configurations_of(entries: list[Entry]) -> tuple:
+    """The configurations that decided these entries, in the contract's order."""
+    present = {k for e in entries for k in e.decisions}
+    return tuple(k for k in ORDER if k in present)
+
+
 def score(store: DecisionStore, costs: dict, entries: list[Entry]) -> dict:
     """configuration -> the store's figures for the cases in `store`, with the runner's own breakdowns."""
     risk = {r["configuration"]: r for r in store.risk_coverage(costs, reference_source="sim_truth")}
@@ -544,7 +665,7 @@ def score(store: DecisionStore, costs: dict, entries: list[Entry]) -> dict:
     for r in store.refusal_counts():
         refusals.setdefault(r["configuration"], {})[r["refusal"]] = r["count"]
     out = {}
-    for k in CONFIGURATIONS:
+    for k in configurations_of(entries):
         if k not in risk:
             continue
         r = risk[k]
@@ -575,7 +696,7 @@ def score_slice(entries: list[Entry], costs: dict) -> dict:
 def non_spec_figures(entries: list[Entry]) -> dict:
     """Per configuration and per piece: the pool pieces' final decisions (correct answer: not a spec part)."""
     out: dict = {}
-    for k in CONFIGURATIONS:
+    for k in configurations_of(entries):
         by_piece: dict = {}
         for entry in entries:
             final = entry.decisions[k][-1]
@@ -729,6 +850,93 @@ def markdown(result: dict) -> str:
     return "\n".join(parts) + "\n"
 
 
+# ---------------------------------------------------------------- the AI configurations
+
+def label(decision: c.Decision) -> str:
+    """One word per decision, as the store writes it: "accept", "remeasure:reobserve", "refusal:spec_unknown"."""
+    if decision.refusal is not None:
+        return f"refusal:{decision.refusal}"
+    return decision.disposition + (f":{decision.remeasure_route}" if decision.remeasure_route else "")
+
+
+def made_call(decision: c.Decision) -> bool:
+    """True if the decision spent an API call: it keeps a reply or a usage, or says the call failed."""
+    return (any(r.rule_id in ai.METADATA_RULE_IDS for r in decision.reasons)
+            or decision.reasons[0].text.startswith("The AI reasoner gave no reply"))
+
+
+def ai_answer(decision: c.Decision) -> str | None:
+    """The model's own answer word, from the raw reply, or None (no call, or a reply that is not a JSON object)."""
+    for reason in decision.reasons:
+        if reason.rule_id == ai.RAW_REPLY_RULE_ID:
+            try:
+                data = json.loads(reason.text)
+            except ValueError:
+                return None
+            answer = data.get("answer") if isinstance(data, dict) else None
+            return answer if isinstance(answer, str) else None
+    return None
+
+
+def usage_of(decision: c.Decision) -> dict | None:
+    for reason in decision.reasons:
+        if reason.rule_id == ai.USAGE_RULE_ID:
+            return json.loads(reason.text)
+    return None
+
+
+def ai_figures(entries: list[Entry], configurations: tuple, run: dict) -> dict:
+    """Each case's decisions beside E's, and per AI configuration: agreement with E (the same word on the first look,
+    and for the case's final decision), the case types, invalid replies, calls and their token and cache use."""
+    cases = []
+    for entry in entries:
+        e = entry.decisions["E"]
+        line = {"case_id": entry.case_id, "condition": entry.condition, "design": entry.design,
+                "piece": entry.piece, "correct": [look.label["answer"] for look in entry.looks],
+                "decisions": {k: [label(d) for d in made] for k, made in entry.decisions.items()},
+                "ai_answers": {k: [ai_answer(d) for d in entry.decisions[k]] for k in configurations},
+                "type": {k: case_type(entry, k)[0] for k in entry.decisions}, "agrees_with_e": {}}
+        for k in configurations:
+            made = entry.decisions[k]
+            line["agrees_with_e"][k] = {"first_look": label(made[0]) == label(e[0]),
+                                        "final": label(made[-1]) == label(e[-1])}
+        cases.append(line)
+    totals = {}
+    for k in configurations:
+        decisions = [d for entry in entries for d in entry.decisions[k]]
+        usage = [usage_of(d) for d in decisions if made_call(d)]
+        sums = {name: sum(u[name] for u in usage if u is not None and u[name] is not None)
+                for name in ai.USAGE_FIELDS}
+        invalid = [d.reasons[0].text for d in decisions if d.refusal == "reasoner_invalid"]
+        totals[k] = {
+            "cases": len(entries), "decisions": len(decisions), "calls": sum(made_call(d) for d in decisions),
+            "calls_without_usage": sum(u is None for u in usage),
+            "agrees_with_e": {when: sum(line["agrees_with_e"][k][when] for line in cases)
+                              for when in ("first_look", "final")},
+            "types": {t: sum(line["type"][k] == t for line in cases) for t in TYPES},
+            "wrong": sum(line["type"][k] in ("false_accept", "false_reject_or_scrap", "wrong_routing")
+                         for line in cases),
+            "acted_when_not_ready": sum(line["type"][k] == "acted_when_not_ready" for line in cases),
+            "invalid_replies": len(invalid), "invalid_reasons": invalid,
+            "relooks_asked": sum(d.remeasure_route == "reobserve" for d in decisions),
+            "usage": sums}
+    return {**run, "totals": totals, "cases": cases}
+
+
+def first_look_inputs(renders: Renders, policy: disposition.Policy, cases: list[dict], chosen: list[str],
+                      configurations: tuple) -> dict:
+    """case_id -> configuration -> the first look's user message exactly as the reasoner sends it. For a token count
+    before any call."""
+    out = {}
+    for case in cases:
+        if case["case_id"] not in chosen:
+            continue
+        request = build_request(renders.rows[case["key"]], case["injected"], case_id=case["case_id"])
+        out[case["case_id"]] = {k: json.dumps(ai.model_input(request, k), sort_keys=True, allow_nan=False)
+                                for k in configurations}
+    return out
+
+
 # ---------------------------------------------------------------- main
 
 def board_pose_paths(renders: Renders) -> dict:
@@ -746,7 +954,8 @@ def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def main(argv=None) -> int:
+def main(argv=None, provider: ai.Provider | None = None) -> int:
+    """`provider` stands in for the API in tests; without it, --ai uses ai.build_reasoner()'s."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", type=Path, required=True, help="the first looks (board_view), with render_truth")
     ap.add_argument("--relooks", type=Path, help="<root>/<head pose>/<scene>/<case>: the re-look renders")
@@ -754,7 +963,21 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--only", help="only case names containing this (as the grader's --only)")
     ap.add_argument("--no-blur", action="store_true", help="leave out the blurred looks")
+    ap.add_argument("--ai", default="", help="AI configurations to run as well, e.g. C,F: real API calls")
+    ap.add_argument("--max-calls", type=int, help="with --ai: the most API calls the run may make (required)")
+    ap.add_argument("--sample", type=int, help="keep this many development cases, spread across the conditions")
+    ap.add_argument("--seed", type=int, help="with --sample: the generator's seed (required)")
+    ap.add_argument("--select-only", action="store_true",
+                    help="write selection.json (with the first-look model inputs) and stop: no store, no call")
     args = ap.parse_args(argv)
+    configurations = tuple(k for k in args.ai.split(",") if k)
+    if any(k not in ai.AI_CONFIGURATIONS for k in configurations) or len(set(configurations)) != len(configurations):
+        raise SystemExit(f"--ai {args.ai}: give AI configurations from {', '.join(ai.AI_CONFIGURATIONS)}")
+    configurations = tuple(k for k in ORDER if k in configurations)
+    if configurations and args.max_calls is None and not args.select_only:
+        raise SystemExit("--ai needs --max-calls: the most API calls this run may make")
+    if (args.sample is None) != (args.seed is None):
+        raise SystemExit("--sample and --seed go together: the selection must be reproducible")
 
     policy = disposition.load_policy()  # rules_v3, spec_v2, split_v0: the defaults
     code_sha = git("rev-parse", "HEAD")
@@ -764,15 +987,46 @@ def main(argv=None) -> int:
     if out.exists():
         raise SystemExit(f"{out} exists: the trials need a fresh store")
     calibration = mcal.load()
+    prompt = ai.load_prompt() if configurations else None
 
     renders = Renders(args.cases, args.relooks, args.workers)
     keys = renders.first_looks(args.only, blurred=not args.no_blur)
-    entries = trials(renders, keys, policy, code_sha)
+    cases = candidates(renders, keys, policy)  # refuses a held-out look
+    chosen, allocation = ([x["case_id"] for x in cases], None) if args.sample is None else select_cases(
+        cases, args.sample, args.seed)
+    cap = 1 + policy.rules.max_reobservations
+    selection = {"seed": args.seed, "sample": args.sample, "strata": list(SAMPLE_STRATA), "allocation": allocation,
+                 "candidates": len(cases), "split": {"version": policy.split.version, "sha256": policy.split.sha256},
+                 "case_ids": chosen, "ai_configurations": list(configurations),
+                 "worst_case_calls": len(chosen) * len(configurations) * cap}
+    if args.select_only:
+        out.mkdir(parents=True)
+        if configurations:
+            system = ai.system_prompt(prompt, policy.spec)
+            selection.update(prompt={"version": prompt.version, "sha256": prompt.sha256}, system_prompt=system,
+                             first_look_inputs=first_look_inputs(renders, policy, cases, chosen, configurations))
+        (out / "selection.json").write_text(json.dumps(selection, indent=1) + "\n")
+        print(json.dumps({k: v for k, v in selection.items()
+                          if k not in ("system_prompt", "first_look_inputs", "case_ids")}, indent=1))
+        return 0
+    if configurations and selection["worst_case_calls"] > args.max_calls:
+        raise SystemExit(f"{len(chosen)} cases x {len(configurations)} AI configurations x {cap} looks = "
+                         f"{selection['worst_case_calls']} calls at most, over --max-calls {args.max_calls}")
+    if configurations and provider is None:
+        reasoner = ai.build_reasoner()
+        if reasoner is None:
+            raise SystemExit(ai.off_reason())
+        provider = reasoner.provider
     costs = policy.spec.authority["scoring_costs"]
 
     out.mkdir(parents=True)
+    (out / "selection.json").write_text(json.dumps(selection, indent=1) + "\n")
     with DecisionStore.open(out / "decisions.sqlite") as store:
-        record(store, entries)
+        ai_run = None if not configurations else AIRun(configurations, CountingProvider(provider), store, prompt,
+                                                       args.max_calls)
+        entries = trials(renders, keys, policy, code_sha, keep=None if args.sample is None else set(chosen),
+                         ai_run=ai_run)
+        record(store, entries, skip=configurations)
         main_figures = score(store, costs, entries)
         store.export_csv(out / "decisions.csv")
     result = report(entries, costs, main_figures)
@@ -791,7 +1045,16 @@ def main(argv=None) -> int:
             "board_pose_path_in": board_pose_paths(renders),
             "requests": sum(len(e.looks) for e in entries),
             "cases_by_condition": {k: sum(e.condition == k for e in entries) for k in CONDITIONS},
-            "not_run": NOT_RUN, "store": str(out / "decisions.sqlite"), "csv": str(out / "decisions.csv")}
+            "not_run": {k: NOT_RUN_WHY for k in ai.AI_CONFIGURATIONS if k not in configurations},
+            "sample": {k: selection[k] for k in ("seed", "sample", "allocation", "candidates")},
+            "store": str(out / "decisions.sqlite"), "csv": str(out / "decisions.csv")}
+    if configurations:
+        meta["ai"] = {"configurations": list(configurations), "model_id": ai_run.provider.model,
+                      "effort": ai.EFFORT, "max_tokens": ai.MAX_TOKENS, "cache": ai.CACHE_ENTRY,
+                      "prompt": {"version": prompt.version, "sha256": prompt.sha256},
+                      "max_calls": args.max_calls, "worst_case_calls": selection["worst_case_calls"],
+                      "calls_made": ai_run.provider.calls}
+        (out / "ai.json").write_text(json.dumps(ai_figures(entries, configurations, meta["ai"]), indent=1) + "\n")
     (out / "looks.json").write_text(json.dumps(
         [{"case_id": e.case_id, "condition": e.condition, "design": e.design, "piece": e.piece,
           "looks": [look.to_dict() for look in e.looks],

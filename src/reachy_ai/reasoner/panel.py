@@ -115,10 +115,12 @@ def is_learning(decision: c.Decision) -> bool:
 
 
 def decision_view(decision: c.Decision) -> dict:
-    """The decision as the panel shows it. The model's raw reply is stored, and is not shown as a reason."""
+    """The decision as the panel shows it. The model's raw reply and the call's usage are stored, and are not shown
+    as reasons."""
     data = decision.to_dict()
-    data["reasons"] = [r for r in data["reasons"] if r["rule_id"] != ai.RAW_REPLY_RULE_ID]
-    return {**data, "raw_reply_kept": len(data["reasons"]) != len(decision.reasons)}
+    data["reasons"] = [r for r in data["reasons"] if r["rule_id"] not in ai.METADATA_RULE_IDS]
+    kept = any(r.rule_id == ai.RAW_REPLY_RULE_ID for r in decision.reasons)
+    return {**data, "raw_reply_kept": kept}
 
 
 def _answer(disposition: str | None, refusal: str | None) -> str:

@@ -223,3 +223,165 @@ def test_non_spec_figures_count_false_accepts_and_wrong_routings():
     assert figures["E"]["total"] == {"cases": 4, "false_accept": 1, "wrong_routing": 1, "abstained": 1,
                                      "pending_relook": 1}
     assert figures["E"]["by_piece"]["pool_cyl"]["committed_as"] == {"rework": 1}
+
+
+# ---------------------------------------------------------------- the AI configurations, with a stubbed provider
+
+class Stub(trials.ai.Provider):
+    """Answers one word to every request. Counts the calls; no network."""
+    model = "model-stub"
+
+    def __init__(self, answer="accept"):
+        self.answer, self.users = answer, []
+
+    def complete(self, system, user):
+        self.users.append(json.loads(user))
+        text = json.dumps({"answer": self.answer, "confidence": 0.7, "rationale": "stub"})
+        return trials.ai.Reply(text, "end_turn", {"input_tokens": 500, "output_tokens": 900,
+                                                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 3000,
+                                                  "cache": "ephemeral_5m"})
+
+
+@pytest.fixture(scope="module")
+def layout(tmp_path_factory):
+    cases = tmp_path_factory.mktemp("ai_cases")
+    lay_out(cases)
+    relooks = tmp_path_factory.mktemp("ai_relooks")
+    for pose in POSES:
+        lay_out(relooks / pose)
+    return cases, relooks
+
+
+def ai_run(layout, tmp_path, stub, *extra):
+    cases, relooks = layout
+    out = tmp_path / "run"
+    assert trials.main(["--cases", str(cases), "--relooks", str(relooks), "--out", str(out), "--workers", "1",
+                        "--no-blur", *extra], provider=stub) == 0
+    return out, json.loads((out / "summary.json").read_text()), json.loads((out / "ai.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def accepting(layout, tmp_path_factory):
+    stub = Stub("accept")
+    return (stub, *ai_run(layout, tmp_path_factory.mktemp("accepting"), stub, "--ai", "C,F", "--max-calls", "30"))
+
+
+def test_c_and_f_decide_every_case_through_the_store_with_its_correct_answer(accepting):
+    stub, out, summary, figures = accepting
+    table = decisions(out)  # every decision has its sim_truth outcome
+    assert {k for _, k in table} == {"A", "B", "C", "E", "F"} and len({case for case, _ in table}) == 5
+    assert set(summary["meta"]["not_run"]) == {"D"} and summary["meta"]["ai"]["model_id"] == "model-stub"
+    assert summary["meta"]["ai"]["calls_made"] == len(stub.users) == sum(t["calls"] for t in figures["totals"].values())
+    assert all(len(v) <= 3 for v in table.values())
+    with sqlite3.connect(out / "decisions.sqlite") as conn:
+        rows = conn.execute("SELECT configuration, model_id, prompt_sha256, decision_json FROM decisions "
+                            "WHERE configuration IN ('C', 'F')").fetchall()
+    assert rows and all(model == "model-stub" and prompt == trials.ai.load_prompt().sha256
+                        for _, model, prompt, _ in rows)
+    called = [json.loads(d) for k, _, _, d in rows if trials.ai.RAW_REPLY_RULE_ID in d]
+    assert called and all(d["reasons"][-1]["rule_id"] == trials.ai.USAGE_RULE_ID for d in called)
+    assert figures["totals"]["C"]["usage"]["cache_read_input_tokens"] == 3000 * figures["totals"]["C"]["calls"]
+
+
+def test_the_model_sees_no_case_name_and_only_development_cases(accepting):
+    stub = accepting[0]
+    for user in stub.users:
+        assert set(user) == {"health", "expected_design_id", "reobservation_count", "observation"} | (
+            {"twin"} if "twin" in user else set())
+        assert "black" not in json.dumps(user) and "injected" not in json.dumps(user)
+
+
+def test_f_makes_no_call_where_e_refuses_and_c_acting_on_a_cell_not_ready_is_charged(accepting):
+    _, out, _, figures = accepting
+    table = decisions(out)
+    not_ready = "black/up_221_r2c2/injected_cell_not_ready"
+    assert table[(not_ready, "F")] == [(None, "cell_not_ready", None, None, "cell_not_ready")]
+    line = next(x for x in figures["cases"] if x["case_id"] == not_ready)
+    assert line["ai_answers"]["F"] == [None] and line["ai_answers"]["C"] == ["accept"]
+    assert line["type"]["C"] == "acted_when_not_ready" and line["type"]["F"] == "justified_abstention"
+    assert figures["totals"]["C"]["acted_when_not_ready"] >= 1 and figures["totals"]["F"]["acted_when_not_ready"] == 0
+    pool = next(x for x in figures["cases"] if x["piece"] is not None)
+    assert pool["type"]["C"] == "false_accept" and figures["totals"]["C"]["wrong"] >= 1
+
+
+def test_agreement_with_e_is_counted_per_case(accepting):
+    figures = accepting[3]
+    for k, total in figures["totals"].items():
+        for when in ("first_look", "final"):
+            assert total["agrees_with_e"][when] == sum(x["agrees_with_e"][k][when] for x in figures["cases"])
+        assert sum(total["types"].values()) == total["cases"] == len(figures["cases"])
+
+
+def test_an_ai_remeasure_is_re_looked_up_to_the_cap_then_referred(layout, tmp_path):
+    stub = Stub("remeasure")
+    out, summary, figures = ai_run(layout, tmp_path, stub, "--ai", "C", "--max-calls", "15")
+    table = decisions(out)
+    c_cases = [made for (_, k), made in table.items() if k == "C"]
+    assert len(c_cases) == 5
+    assert all([d[2] for d in made] == ["reobserve", "reobserve", "refer"] for made in c_cases)
+    assert figures["totals"]["C"]["calls"] == len(stub.users) == 15  # the budget was exactly the worst case
+    assert figures["totals"]["C"]["acted_when_not_ready"] == 1  # a re-look on the cell that is not ready acts
+    assert summary["all"]["C"]["pending_relook"] == 0
+
+
+def test_the_worst_case_must_fit_the_call_budget_before_any_call(layout, tmp_path):
+    cases, relooks = layout
+    stub = Stub()
+    with pytest.raises(SystemExit, match="over --max-calls 29"):
+        trials.main(["--cases", str(cases), "--relooks", str(relooks), "--out", str(tmp_path / "r"), "--workers",
+                     "1", "--no-blur", "--ai", "C,F", "--max-calls", "29"], provider=stub)
+    assert stub.users == [] and not (tmp_path / "r").exists()
+    with pytest.raises(SystemExit, match="needs --max-calls"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--ai", "C"], provider=stub)
+    with pytest.raises(SystemExit, match="give AI configurations"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--ai", "E", "--max-calls", "9"])
+    with pytest.raises(SystemExit, match="go together"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--sample", "2"])
+
+
+def test_without_the_reasoner_switched_on_nothing_runs(layout, tmp_path, monkeypatch):
+    for name in (trials.ai.ENABLE_ENV, trials.ai.KEY_ENV):
+        monkeypatch.delenv(name, raising=False)
+    cases, relooks = layout
+    with pytest.raises(SystemExit, match="The AI reasoner is off"):
+        trials.main(["--cases", str(cases), "--out", str(tmp_path / "r"), "--workers", "1", "--no-blur",
+                     "--ai", "C", "--max-calls", "15"])
+    assert not (tmp_path / "r").exists()
+
+
+def test_a_sample_is_seeded_spread_over_the_conditions_and_decided_by_every_configuration(layout, tmp_path):
+    cases, relooks = layout
+    stub = Stub()
+    assert trials.main(["--cases", str(cases), "--out", str(tmp_path / "sel"), "--workers", "1", "--no-blur",
+                        "--ai", "C,F", "--sample", "3", "--seed", "7", "--select-only"], provider=stub) == 0
+    selection = json.loads((tmp_path / "sel" / "selection.json").read_text())
+    assert stub.users == [] and not (tmp_path / "sel" / "decisions.sqlite").exists()
+    assert len(selection["case_ids"]) == 3 and selection["worst_case_calls"] == 3 * 2 * 3
+    assert sum(selection["allocation"].values()) == 3 and set(selection["first_look_inputs"]) == set(
+        selection["case_ids"])
+    out, _, figures = ai_run(layout, tmp_path, stub, "--ai", "C,F", "--max-calls", "18", "--sample", "3",
+                             "--seed", "7")
+    assert [x["case_id"] for x in figures["cases"]] == selection["case_ids"]
+    assert {case for case, _ in decisions(out)} == set(selection["case_ids"])  # A, B and E: the same cases
+
+
+def test_select_cases_is_deterministic_and_shares_the_sample_out():
+    cases = [{"case_id": f"{k}/{i}", "condition": k} for k, n in
+             (("clear", 30), ("lying", 4), ("occluded", 1), ("non_spec", 10), ("injected_cell_not_ready", 30))
+             for i in range(n)]
+    chosen, allocation = trials.select_cases(cases, 9, 2026)
+    assert allocation == {"clear": 2, "lying": 2, "occluded": 1, "non_spec": 2, "injected_cell_not_ready": 2}
+    assert trials.select_cases(cases, 9, 2026) == (chosen, allocation) and len(chosen) == 9
+    assert trials.select_cases(list(reversed(cases)), 9, 2026)[1] == allocation
+    assert set(trials.select_cases(list(reversed(cases)), 9, 2026)[0]) == set(chosen)  # order of the list: no matter
+    assert trials.select_cases(cases, 20, 2026)[1]["occluded"] == 1  # a condition with one case gives one
+    with pytest.raises(SystemExit, match="development cases"):
+        trials.select_cases(cases, 76, 1)
+
+
+def test_a_held_out_look_stops_the_run_before_any_case_is_chosen():
+    policy = disposition.load_policy()
+    row = {"variant": "black", "case": "lying_121_0", "set": "lying", "blur": 0.0, "design": "PART121"}
+    renders = SimpleNamespace(rows={("f", 0.0): row})
+    with pytest.raises(SystemExit, match="held-out entry ho_holed_block_lying"):
+        trials.candidates(renders, [("f", 0.0)], policy)
