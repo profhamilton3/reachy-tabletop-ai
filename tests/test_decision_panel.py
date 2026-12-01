@@ -272,7 +272,7 @@ def test_the_ai_is_not_called_for_a_captured_pair_with_nothing_measured(make_vie
     viewer = make_viewer(source=source)
     pair = viewer.post("/api/stereo/pairs").json()
     made = {}
-    for configuration in ("E", *ai.AI_CONFIGURATIONS):
+    for configuration in ("E", "C", "D", "F"):  # the panel's AI configurations (C0 is not offered there)
         body = decide(viewer, configuration, case_data=case(f"pair-{configuration}"),
                       input_data={"mode": "pair", "pair_id": pair["pair_id"]}).json()
         made[configuration] = body["decision"]
@@ -588,3 +588,11 @@ def test_the_panel_shows_neither_the_raw_reply_nor_the_calls_usage_as_a_reason()
                  c.Reason(ai.USAGE_RULE_ID, json.dumps({"input_tokens": 1}))))
     view = panel.decision_view(decision)
     assert [r["rule_id"] for r in view["reasons"]] == [ai.AI_RULE_ID] and view["raw_reply_kept"] is True
+
+
+def test_the_panel_does_not_run_c0_which_needs_its_own_prompt(viewer):
+    state = viewer.get("/api/disposition/state").json()
+    assert "C0" not in {x["id"] for x in state["configurations"]}
+    response = decide(viewer, "C0")  # the panel's prompts are prompt_v*; C0 runs only with prompt_c0
+    assert response.status_code == 409 and "C0 is the AI alone" in response.json()["detail"]
+    assert viewer.stub.calls == []

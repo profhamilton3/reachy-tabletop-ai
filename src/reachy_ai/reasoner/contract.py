@@ -34,7 +34,8 @@ COLOUR_NAMES = ("black", "white", "grey", "red", "orange", "yellow", "green", "b
 DISPOSITIONS = ("accept", "rework", "reject", "remeasure")
 REFUSALS = ("cell_not_ready", "insufficient_evidence", "beyond_capability", "spec_unknown", "reasoner_invalid")
 REMEASURE_ROUTES = ("reobserve", "refer")
-CONFIGURATIONS = ("A", "B", "C", "D", "E", "F")
+#: C0 (owner, 2026-11-30) is the AI alone: an AI configuration like C, with C0's own prompt.
+CONFIGURATIONS = ("A", "B", "C0", "C", "D", "E", "F")
 #: No AI model and no prompt: the decision must carry null for both. The others must carry both.
 DETERMINISTIC_CONFIGURATIONS = ("A", "B", "E")
 

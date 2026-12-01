@@ -1,7 +1,12 @@
-"""The AI reasoner: configurations C, D and F (#83, part of #80).
+"""The AI reasoner: configurations C0, C, D and F (#83, part of #80).
 
-C is the AI given the spec and the rules in prose (prompt_v2). D is C with the twin's feasibility block. F is D with
+C0 is the AI alone (owner, 2026-11-30): prompt_c0, which gives the task, the observation fields, the answer words and
+the reply schema, and no abstention, measurement or E rules; the specification is appended as for every prompt. C is
+the AI given the spec and the rules in prose (prompt_v2). D is C with the twin's feasibility block. F is D with
 configuration E run first: E's refusal and E's remeasure stand without a call, so F never commits when E does not.
+C0 has the same harness as C: the guards below (nothing measured, the cell not ready, the reply checks) and no twin.
+C0 is run with prompt_c0 and nothing else, and no other configuration with prompt_c0 (prompt_for(); decide() refuses
+a mismatch before any call), so a decision's configuration says which prompt it was made from.
 
 EVENT-LEVEL ONLY: ONE CALL PER OBSERVATION, AT MOST 3 PER CASE
 One API call for one observation (request) under one configuration, whatever came back: never per frame and never
@@ -81,10 +86,15 @@ from reachy_ai.reasoner.store import DecisionStore
 
 LOG = logging.getLogger(__name__)
 
-AI_CONFIGURATIONS = ("C", "D", "F")
+AI_CONFIGURATIONS = ("C0", "C", "D", "F")
+#: The configurations that see the twin's feasibility block and whose destination E's twin gate checks.
+TWIN_CONFIGURATIONS = ("D", "F")
 #: The default prompt (#83, Opus review 2026-11-29). prompt_v1.md stays unchanged, so the decisions made with it
 #: keep a hash that resolves.
 PROMPT_FILE = "prompt_v2.md"
+#: C0's prompt, the AI alone (owner, 2026-11-30). Only C0 uses it.
+C0_PROMPT_FILE = "prompt_c0.md"
+C0 = "C0"
 
 ENABLE_ENV = "REACHY_AI_REASONER"
 MODEL_ENV = "REACHY_AI_REASONER_MODEL"
@@ -171,9 +181,24 @@ def load_prompt(directory: Path | str = p.POLICY_DIR, prompt_file: str = PROMPT_
     return Prompt(version=path.stem, text=text, sha256=hashlib.sha256(raw).hexdigest())
 
 
+def prompt_for(configuration: str, directory: Path | str = p.POLICY_DIR) -> Prompt:
+    """The prompt a configuration runs with by default: prompt_c0 for C0, else PROMPT_FILE."""
+    return load_prompt(directory, C0_PROMPT_FILE if configuration == C0 else PROMPT_FILE)
+
+
+def check_prompt(configuration: str, prompt: Prompt) -> None:
+    """ReasonerError unless C0 runs with prompt_c0 and every other configuration without it."""
+    c0_prompt = Path(C0_PROMPT_FILE).stem
+    if configuration == C0 and prompt.version != c0_prompt:
+        raise ReasonerError(f"C0 is the AI alone and runs with {C0_PROMPT_FILE}, not {prompt.version}")
+    if configuration != C0 and prompt.version == c0_prompt:
+        raise ReasonerError(f"{C0_PROMPT_FILE} is C0's prompt: configuration {configuration} cannot run with it")
+
+
 def system_prompt(prompt: Prompt, spec: p.Spec) -> str:
     """The prompt file, then the specification's designs and tolerances (the spec file has its own hash). Scoring
-    costs, authority notes and the rules are left out: C is the AI alone."""
+    costs, authority notes and the rules file are left out. The same block follows every prompt, so C0 and C differ
+    only in the prompt file."""
     document = {
         "version": spec.version,
         "provisional": spec.provisional,
@@ -196,7 +221,7 @@ def model_input(request: c.Request, configuration: str) -> dict:
         "observation": {name: observation[name] for name in
                         ("kind", "height_mm", "width_mm", "hole", "orientation", "sufficiency")},
     }
-    if configuration != "C":
+    if configuration in TWIN_CONFIGURATIONS:
         feasibility = None if request.twin is None else request.twin.to_dict()["path_feasibility"]
         document["twin"] = None if request.twin is None else {"path_feasibility": feasibility}
     return document
@@ -348,6 +373,7 @@ class AIReasoner:
         if configuration not in AI_CONFIGURATIONS:
             raise ReasonerError(f"configuration {configuration!r} is not an AI configuration "
                                 f"({', '.join(AI_CONFIGURATIONS)})")
+        check_prompt(configuration, prompt)
         claim = (request.case.case_id, configuration)
         with self.lock:
             _check_unspent(request, configuration, self._called.get(claim, set()) | recorded,
@@ -412,7 +438,7 @@ class AIReasoner:
             return decision(None, answer, [said, kept], confidence)
 
         gate_notes = []
-        if configuration != "C":
+        if configuration in TWIN_CONFIGURATIONS:
             gate_id, refusal, why = p.check_destination(request, policy, answer)
             if refusal is not None:
                 if refusal == "beyond_capability":

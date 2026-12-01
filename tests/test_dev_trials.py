@@ -84,7 +84,7 @@ def test_each_look_and_injected_condition_is_a_case_decided_by_a_b_and_e(run):
     assert all(len(v) == 1 for (case, k), v in table.items() if k == "A")  # A never re-looks: it refers
     assert (meta["rules"]["version"], meta["spec"]["version"], meta["measurement_calibration"]["version"]) == (
         "rules_v3", "spec_v2", "sim_v2")
-    assert set(meta["not_run"]) == {"C", "D", "F"}
+    assert set(meta["not_run"]) == {"C0", "C", "D", "F"}
     with open(out / "decisions.csv", newline="") as handle:
         assert len(list(csv.DictReader(handle))) == sum(len(v) for v in table.values())
 
@@ -271,7 +271,7 @@ def test_c_and_f_decide_every_case_through_the_store_with_its_correct_answer(acc
     stub, out, summary, figures = accepting
     table = decisions(out)  # every decision has its sim_truth outcome
     assert {k for _, k in table} == {"A", "B", "C", "E", "F"} and len({case for case, _ in table}) == 5
-    assert set(summary["meta"]["not_run"]) == {"D"} and summary["meta"]["ai"]["model_id"] == "model-stub"
+    assert set(summary["meta"]["not_run"]) == {"C0", "D"} and summary["meta"]["ai"]["model_id"] == "model-stub"
     assert summary["meta"]["ai"]["calls_made"] == len(stub.users) == sum(t["calls"] for t in figures["totals"].values())
     assert all(len(v) <= 3 for v in table.values())
     with sqlite3.connect(out / "decisions.sqlite") as conn:
@@ -481,3 +481,19 @@ def test_a_script_that_runs_the_grading_without_the_main_guard_stops_at_once_ins
                           cwd=tmp_path)
     assert done.returncode != 0
     assert "worker processes did not start" in done.stderr
+
+
+# ---------------------------------------------------------------- C0, the AI alone (owner, 2026-11-30)
+
+def test_c0_runs_beside_c_each_with_its_own_prompt(layout, tmp_path):
+    stub = Stub("accept")
+    out, summary, figures = ai_run(layout, tmp_path, stub, "--ai", "C,C0", "--max-calls", "30")
+    prompts = summary["meta"]["ai"]["prompts"]
+    assert {k: v["version"] for k, v in prompts.items()} == {"C0": "prompt_c0", "C": "prompt_v2"}
+    assert summary["meta"]["ai"]["configurations"] == ["C0", "C"] and set(summary["meta"]["not_run"]) == {"D", "F"}
+    with sqlite3.connect(out / "decisions.sqlite") as conn:
+        rows = conn.execute("SELECT configuration, prompt_sha256 FROM decisions WHERE configuration IN ('C0', 'C')"
+                            ).fetchall()
+    assert {k for k, _ in rows} == {"C0", "C"}
+    assert all(sha == prompts[k]["sha256"] for k, sha in rows)
+    assert set(figures["totals"]) == {"C0", "C"} and figures["totals"]["C0"]["calls"] >= 1
