@@ -138,6 +138,8 @@ One effect, seen in the 100-case C0 sample (`docs/DEV_RESULTS_SIM.md`):
 - **What C0 did:** read the flag alone as "the rework cannot be carried out" and answered `beyond_capability` for
   PART220.
 - **Why C does not:** `prompt_v2` states that meaning in prose.
+- **Addressed by `spec_block_v2`** (owner, 2026-12-01, below): the spec block now carries the spec's definitions.
+  Re-run on the same 100 cases, C0 answered `rework` on every clear PART220 (`docs/DEV_RESULTS_SIM.md`).
 
 ## The specification block (owner, 2026-12-01)
 

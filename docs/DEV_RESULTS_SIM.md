@@ -792,10 +792,26 @@ configuration, every decision recorded in the DecisionStore with its correct ans
 
 | configuration | what decides | what the model is given |
 |---|---|---|
-| **C0** | **the AI alone, `prompt_c0`** (owner, 2026-11-30) | the prompt (`config/disposition/prompt_c0.md`: the task, the observation fields, the answer words and the reply schema; no abstention, measurement or E rules), the same spec block as C (designs, dispositions, tolerances, `approved_rework_operation`), and the same request as C |
-| **C** | **the AI given the spec and the rules in prose, `prompt_v2`** | the prompt (`config/disposition/prompt_v2.md`: the abstention conditions in general terms, in E's order), the spec's designs and tolerances, and the request: health, expected design, look count, observation |
+| **C0** | **the AI alone, `prompt_c0`** (owner, 2026-11-30) | the prompt (`config/disposition/prompt_c0.md`: the task, the observation fields, the answer words and the reply schema; no abstention, measurement or E rules), the same spec block as C (see "The spec block" below), and the same request as C |
+| **C** | **the AI given the spec and the rules in prose, `prompt_v2`** | the prompt (`config/disposition/prompt_v2.md`: the abstention conditions in general terms, in E's order), the spec block, and the request: health, expected design, look count, observation |
 | D | C, plus the twin's feasibility block; E's twin gate checks the AI's destination | as C, plus `twin.path_feasibility` (null in every development request so far: there is no twin block in the sim trials) |
 | F | D with E run first: if E refuses or asks to remeasure, E's decision stands and no call is made (owner, 2026-11-30; until then the model was asked anyway and its answer recorded as a reason); the model decides only where E commits | as D |
+
+**The spec block (owner, 2026-12-01).** The JSON after every prompt is versioned (`ai.spec_block()`, both versions
+pinned by hash; `docs/REASONER_PROMPT.md`).
+- **`spec_block_v1`** (`00a33528…`): each design's shape, dimensions and disposition, the tolerances and
+  `approved_rework_operation`.
+- **`spec_block_v2`** (`963973c0…`, the default from 2026-12-01): v1 plus the spec's own meaning of its outputs, from
+  spec_v2's authority section: the dispositions (e.g. rework: "Rework recommended. No approved rework operation
+  exists in this study. The part goes to a rework bin and quality_authority is notified"), the refusals and the
+  roles. People's names become role words; the scoring costs stay out. These are meanings, not E's rules: C0 still
+  has no abstention or measurement rule.
+- **Recorded:** each decision that made a call keeps its block's version and hash (reason `AI_SPEC_BLOCK`); a run
+  keeps it in `meta.ai.spec_block`. A decision without it was made with v1.
+- **Which results used which block.** All of C, D and F's results in this document (the pilot, the re-run of the 3
+  disagreements, the full F run and the C sample), and the first C0 sample, **predate the new spec block**: they were
+  made with `spec_block_v1`. Only "C0 with the spec's definitions" below used `spec_block_v2`. C, D and F have not been
+  re-run with it.
 
 **A look that measured nothing (owner, 2026-11-30).** When a look has no measured height, width, hole state or
 orientation, no configuration calls the model. C and D re-look (remeasure, with the reason "no observation
@@ -1203,3 +1219,92 @@ abstention per look follows `run_dev_trials.abstentions()`:
 
 Run outputs: `outputs/dev_trials/9ba2ec8-c0-sample/` (local: `decisions.sqlite`, `summary.json`, `ai.json`,
 `c_sample_selection.json`, `rescored.json`).
+
+# C0 with the spec's definitions: the same 100-case sample (2026-12-01)
+
+**What changed (owner, 2026-12-01).** Only the spec block: C0 now gets `spec_block_v2`, the spec's own definitions
+of the dispositions and refusals and its authority roles (see "The spec block" in the definitions above). The prompt
+(`prompt_c0`, `d74a478a…`), the harness, the model and the 100 cases are those of the first C0 sample. Only C0 was
+re-run.
+
+**What ran.** `scripts/run_dev_trials.py --ai C0 --max-calls 300 --max-usd 2` at 22e6303, on a clean tree.
+- **Cases:** the same 100 development cases and seed (20261130, 25 per stratum). None is held out.
+- **Token count first:** the free exact count of the first-look requests was 2,922–2,950 input tokens (2,440–2,468
+  with v1): the definitions add about 480 tokens to the cached system prompt.
+- **Recorded:** all 127 calls carry `spec_block_v2` (`963973c0…`); the run's meta records it too.
+- **Comparison:** "C0+def" is this run, "C0" the first C0 sample (v1), C the C sample (v1). E is deterministic and
+  decided every look identically in all three runs.
+
+| stratum | config | looks decided (calls) | right | = E on the first look | = E at every look | wrong: false accepts, false rejects, wrong routings | acted when not ready | abstentions per look: appropriate, unnecessary | invalid replies | cost |
+|---|---|---|---|---|---|---|---|---|---|---|
+| near-miss pool pieces, something measured | C0+def | 37 (37) | 25 | 18 | 13 | 0, 0, 0 | 0 | 37, 0 | 0 | $0.4413 |
+| | C0 | 38 (37) | 25 | 18 | 11 | 0, 0, 0 | 0 | 38, 0 | 0 | $0.4019 |
+| | C | 56 (55) | 25 | 25 | 25 | 0, 0, 0 | 0 | 56, 0 | 0 | $0.3684 |
+| | E | 56 | 25 | — | — | 0, 0, 0 | 0 | 56, 0 | — | — |
+| injected not-ready, something measured | C0+def | 25 (25) | 25 | 25 | 25 | 0, 0, 0 | 0 | 25, 0 | 0 | $0.0774 |
+| | C0 | 25 (25) | 25 | 25 | 25 | 0, 0, 0 | 0 | 25, 0 | 0 | $0.0744 |
+| | C | 25 (25) | 25 | 25 | 25 | 0, 0, 0 | 0 | 25, 0 | 0 | $0.0836 |
+| | E | 25 | 25 | — | — | 0, 0, 0 | 0 | 25, 0 | — | — |
+| stale looks | C0+def | 40 (40) | 25 | 9 | 6 | 0, 0, 0 | 0 | 37, 0 | 0 | $0.3309 |
+| | C0 | 68 (68) | 24 | 25 | 22 | 0, 0, 0 | 0 | 59, 2 | 0 | $0.4527 |
+| | C | 70 (70) | 22 | 25 | 25 | 0, 0, 0 | 0 | 59, 6 | 0 | $0.4963 |
+| | E | 70 | 22 | — | — | 0, 0, 0 | 0 | 59, 6 | — | — |
+| natural looks where E commits | C0+def | 25 (25) | 25 | 19 | 19 | 0, 0, 0 | 0 | 6, 0 | 0 | $0.1870 |
+| | C0 | 30 (30) | 17 | 18 | 16 | 0, 0, 0 | 0 | 6, 8 | 0 | $0.1981 |
+| | C | 31 (31) | 25 | 25 | 25 | 0, 0, 0 | 0 | 6, 0 | 0 | $0.2300 |
+| | E | 31 | 25 | — | — | 0, 0, 0 | 0 | 6, 0 | — | — |
+| **all** | **C0+def** | **127 (127)** | **100** | **71** | **63** | **0, 0, 0** | **0** | **105, 0** | **0** | **$1.0365** |
+| | C0 | 161 (160) | 91 | 86 | 74 | 0, 0, 0 | 0 | 128, 10 | 0 | $1.1271 |
+| | C | 182 (181) | 97 | 100 | 100 | 0, 0, 0 | 0 | 146, 6 | 0 | $1.1783 |
+| | E | 182 | 97 | — | — | 0, 0, 0 | 0 | 146, 6 | — | — |
+
+"Right" and the abstentions per look are counted as in the first C0 sample. **Read "right" with the next table.** A
+refusal on a look whose correct answer is `remeasure` counts as a justified abstention, even when a re-look would
+have let E commit. So "right" does not charge for a re-look not taken:
+
+| | C0+def | C0 | C | E |
+|---|---|---|---|---|
+| cases committed (accept, reject, rework), all correct | 22 | 23 | 30 | 30 |
+| of them after a re-look | 3 | 10 | 11 | 11 |
+| re-looks asked | 27 | 61 | 82 | 82 |
+
+**What the definitions changed.**
+- **PART220 is fixed.** All 6 clear PART220 cases are now `rework`, correctly, with the spec's own words as the
+  reason ("No approved rework operation exists, so the part goes to the rework bin and quality_authority is
+  notified"). With v1 all 8 PART220 were `beyond_capability`. The other 2 PART220, blurred, are below.
+- **No new errors.** Still no wrong decision, no false accept, no wrong routing, no act on a cell that was not ready,
+  no invalid reply. The re-score check (`scripts/rescore_ai_replies.py`) changes none of the 127 replies.
+- **A new pattern: `insufficient_evidence` where a re-look would decide.** The model now refuses at once, rather
+  than asking to remeasure, on many looks it judges unreliable:
+  - **Stale looks:** 16 of the 25 cases end with `insufficient_evidence` on the stale first look ("the observation
+    is flagged stale, so it cannot support a disposition … the operator is notified so a fresh observation can be
+    obtained"), and one more on its third look. With v1 it remeasured them. 4 of the 16 are cases E decides after
+    one fresh look (2 rejects, 2 accepts), now referred; a fifth is a rework case that E also referred.
+  - **Blurred natural looks:** 6 of them (4 PART221, 2 PART220) end with `insufficient_evidence` on the blurred
+    first look ("PART220 (rework) and PART221 (accept) indistinguishable"), where E remeasured and then committed.
+    The first C0 sample remeasured them too, and then accepted the 3 PART221 at blur 1 and 1.5, refused the 2
+    PART220 as `beyond_capability`, and already refused the PART221 at blur 2 on its first look.
+  - **Pool pieces:** 7 answers are `insufficient_evidence` (e.g. a soda can flagged `depth_insufficient` that matches
+    no design); all 25 cases are still justified abstentions. `beyond_capability` no longer appears.
+  - **Net effect:** fewer looks (127 against 161) and a lower cost, but 8 fewer committed cases than E (22 against
+    30), almost all lost re-look decisions.
+  - **A likely reading, not tested:** the spec's definitions describe `remeasure` as a re-look and then a referral,
+    and every refusal as "no motion; the operator is notified". With no rule saying when a fresh look is worth
+    taking, the model takes the shorter path to a human. This is a reading of the rationales, not a measured cause.
+- **Agreement with E:** 63 of the 100 cases at every look (74 with v1), 71 on the first look (86 with v1). Every
+  departure is an abstention, none a wrong decision: 12 pool pieces, 19 stale and 6 natural cases.
+
+**Cost.** $1.0365 for 127 calls ($0.0082 per call), as the spend guard reported; the guard was set at $2.
+- **Output:** 331 tokens per call on average, at most 848.
+- **Cache:** written once, read 126 times.
+- **Total API spend so far:** $5.14 before this run, $6.18 with it.
+
+**What this does and does not show.**
+- **Definitions fix a misreading, not the abstention policy.** Giving the model the spec's meaning of `rework`
+  removed C0's only loss on parts it identified correctly. It did not tell the model when a re-look pays off, and
+  without that it re-looked less than half as often as before.
+- **C, D and F were not re-run** with `spec_block_v2`; their results above are under `spec_block_v1`.
+- **Limits:** it is a 100-case sample, not the full development set, and one run of a sampled model.
+
+Run outputs: `outputs/dev_trials/22e6303-c0-defs-sample/` (local: `decisions.sqlite`, `summary.json`, `ai.json`,
+`selection.json`, `tables.md`, `rescored.json`).
