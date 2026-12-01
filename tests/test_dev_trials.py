@@ -497,3 +497,19 @@ def test_c0_runs_beside_c_each_with_its_own_prompt(layout, tmp_path):
     assert {k for k, _ in rows} == {"C0", "C"}
     assert all(sha == prompts[k]["sha256"] for k, sha in rows)
     assert set(figures["totals"]) == {"C0", "C"} and figures["totals"]["C0"]["calls"] >= 1
+
+
+# ---------------------------------------------------------------- the spec block (owner, 2026-12-01)
+
+def test_the_run_and_every_call_record_the_spec_block(layout, tmp_path):
+    out, summary, _ = ai_run(layout, tmp_path, Stub("accept"), "--ai", "C0", "--max-calls", "30")
+    block = trials.ai.spec_block(trials.disposition.load_policy().spec)
+    assert summary["meta"]["ai"]["spec_block"] == {"version": "spec_block_v2", "sha256": block.sha256}
+    with sqlite3.connect(out / "decisions.sqlite") as conn:
+        made = [json.loads(text) for (text,) in conn.execute(
+            "SELECT decision_json FROM decisions WHERE configuration = 'C0'")]
+    called = [d for d in made if any(r["rule_id"] == trials.ai.USAGE_RULE_ID for r in d["reasons"])]
+    assert called
+    for d in called:
+        (record,) = [r for r in d["reasons"] if r["rule_id"] == trials.ai.SPEC_BLOCK_RULE_ID]
+        assert json.loads(record["text"]) == summary["meta"]["ai"]["spec_block"]

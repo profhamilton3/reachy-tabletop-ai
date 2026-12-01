@@ -94,12 +94,24 @@ def prompt_of(configuration):
     return PROMPTS.get(configuration, PROMPT)  # a configuration that is not an AI one is refused before its prompt
 
 
+BLOCK = ai.spec_block(POLICY.spec)
+BLOCK_REASON = c.Reason(ai.SPEC_BLOCK_RULE_ID, json.dumps({"version": BLOCK.version, "sha256": BLOCK.sha256},
+                                                          sort_keys=True))
+
+
+def without_block(decision):
+    """The decision without its spec-block record, which must be the default block's, once, iff a call was made."""
+    blocks = [r for r in decision.reasons if r.rule_id == ai.SPEC_BLOCK_RULE_ID]
+    assert blocks in ([], [BLOCK_REASON])
+    return dataclasses.replace(decision, reasons=tuple(r for r in decision.reasons if r not in blocks))
+
+
 def run(req, configuration, stub):
-    return ai.AIReasoner(stub).decide(req, POLICY, prompt_of(configuration), configuration, SHA)
+    return without_block(ai.AIReasoner(stub).decide(req, POLICY, prompt_of(configuration), configuration, SHA))
 
 
 def rules_of(decision):
-    return [r.rule_id for r in decision.reasons]
+    return [r.rule_id for r in decision.reasons if r.rule_id != ai.SPEC_BLOCK_RULE_ID]
 
 
 def words_shown(decision):
@@ -250,13 +262,15 @@ def test_only_d_and_f_see_the_twin_and_only_its_path_feasibility():
         assert ai.model_input(request(), configuration)["twin"] is None
 
 
-def test_the_system_prompt_is_the_file_then_the_designs_without_costs_or_rules():
+def test_the_system_prompt_is_the_file_then_the_spec_block_without_costs_names_or_rules():
     text = ai.system_prompt(PROMPT, POLICY.spec)
     assert text.startswith(PROMPT.text.rstrip())
+    assert text.endswith("## Specification\n\n" + ai.spec_block(POLICY.spec).text)
     document = json.loads(text.split("## Specification\n", 1)[1])
     assert [d["design"] for d in document["designs"]] == [d.design for d in POLICY.spec.designs]
     assert set(document["tolerances_mm"]) == set(p.TOLERANCES)
-    for hidden in ("scoring_costs", "false_accept", "quality_authority", "R10", "held_out"):
+    for hidden in ("scoring_costs", "false_accept", "acted_when_not_ready", "R10", "held_out", "TBD", "Siva",
+                   "Terrance", "Willis"):
         assert hidden not in text
 
 
@@ -348,7 +362,9 @@ def test_both_limits_survive_a_restart_and_record_what_the_issue_asks_for(tmp_pa
         rows = store._query("SELECT * FROM decisions ORDER BY decision_id")
         assert len(rows) == CAP
         assert (rows[0]["model_id"], rows[0]["prompt_sha256"]) == ("model-stub", PROMPT.sha256)
-        assert json.loads(rows[0]["decision_json"])["reasons"][-1]["text"] == stubs[0].text
+        reasons = json.loads(rows[0]["decision_json"])["reasons"]
+        assert reasons[-1] == {"rule_id": ai.SPEC_BLOCK_RULE_ID, "text": BLOCK_REASON.text}
+        assert reasons[-2]["text"] == stubs[0].text
 
 
 @pytest.mark.parametrize("change, error", [
@@ -689,7 +705,7 @@ def test_the_calls_usage_is_kept_last_and_changes_nothing_else(monkeypatch):
 
     monkeypatch.setattr(anthropic, "Anthropic", _Client)
     monkeypatch.setenv(ai.KEY_ENV, SECRET)
-    decision = ai.AIReasoner(ai.AnthropicProvider()).decide(request(), POLICY, PROMPT, "C", SHA)
+    decision = without_block(ai.AIReasoner(ai.AnthropicProvider()).decide(request(), POLICY, PROMPT, "C", SHA))
     usage = decision.reasons[-1]
     assert usage.rule_id == ai.USAGE_RULE_ID
     assert json.loads(usage.text) == {**_Client.usage, "cache": "ephemeral_5m"}  # counts only, no service tier
@@ -885,3 +901,51 @@ def test_c0_has_cs_guards_and_no_twin():
     for text in ('{"answer":"cell_not_ready","confidence":0.0,"rationale":"Placeholder."}',
                  reply("cell_not_ready", rationale="the cell does not look ready to me")):
         assert run(request(), "C0", Stub(text)).refusal == "reasoner_invalid"  # the reply checks
+
+
+# ---------------------------------------------------------------- the specification block (owner, 2026-12-01)
+
+def block_reasons(decision):
+    return [r for r in decision.reasons if r.rule_id == ai.SPEC_BLOCK_RULE_ID]
+
+
+def test_every_call_records_its_spec_block_and_no_call_records_none():
+    called = [(request(), "C", Stub(reply("accept"))), (request(), "C0", Stub("nonsense")),
+              (request(), "D", UsageStub(reply("reject"))), (request(), "C", Stub(error=TimeoutError()))]
+    for req, configuration, stub in called:
+        decision = ai.AIReasoner(stub).decide(req, POLICY, prompt_of(configuration), configuration, SHA)
+        assert len(stub.calls) == 1 and block_reasons(decision) == [BLOCK_REASON]
+        assert stub.calls[0][0].endswith(BLOCK.text)  # the block sent is the block recorded
+        assert c.loads_decision(c.dumps(decision)) == decision
+    for req, configuration in ((not_ready(request()), "F"), (blurred(request()), "F"),
+                               (request(**UNMEASURED), "C0"), (not_ready(request(**UNMEASURED)), "C0")):
+        stub = Stub()
+        decision = ai.AIReasoner(stub).decide(req, POLICY, prompt_of(configuration), configuration, SHA)
+        assert stub.calls == [] and block_reasons(decision) == []
+
+
+def test_the_record_comes_before_the_usage_and_a_viewer_does_not_show_it():
+    decision = ai.AIReasoner(UsageStub(reply("accept"))).decide(request(), POLICY, PROMPT, "C", SHA)
+    assert [r.rule_id for r in decision.reasons][-2:] == [ai.SPEC_BLOCK_RULE_ID, ai.USAGE_RULE_ID]
+    assert ai.SPEC_BLOCK_RULE_ID in ai.METADATA_RULE_IDS
+
+
+def test_the_earlier_block_can_still_be_run_and_is_recorded_as_such():
+    stub = Stub(reply("accept"))
+    decision = ai.AIReasoner(stub, "spec_block_v1").decide(request(), POLICY, PROMPT, "C", SHA)
+    v1 = ai.spec_block(POLICY.spec, "spec_block_v1")
+    assert stub.calls[0][0] == f"{PROMPT.text.rstrip()}\n\n## Specification\n\n{v1.text}"
+    assert json.loads(block_reasons(decision)[0].text) == {"version": "spec_block_v1", "sha256": v1.sha256}
+    with pytest.raises(ai.ReasonerError, match="spec_block_v9"):
+        ai.AIReasoner(stub, "spec_block_v9")
+
+
+def test_a_rescore_keeps_the_spec_block_record():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ai, "check_reply", lenient_check)
+        before = ai.AIReasoner(UsageStub(PLACEHOLDER)).decide(request(), POLICY, PROMPT, "C", SHA)
+    rescored = ai.rescore(before, request())
+    assert rescored.refusal == "reasoner_invalid"
+    assert [r.rule_id for r in rescored.reasons] == [ai.AI_RULE_ID, ai.RAW_REPLY_RULE_ID, ai.SPEC_BLOCK_RULE_ID,
+                                                     ai.USAGE_RULE_ID]
+    assert rescored.reasons[2:] == before.reasons[-2:]

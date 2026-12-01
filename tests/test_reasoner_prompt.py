@@ -184,3 +184,70 @@ def test_c0_and_c_get_the_same_specification_block_and_differ_only_in_the_prompt
     c_ = ai.system_prompt(ai.prompt_for("C"), POLICY.spec)
     assert c0.split("## Specification\n", 1)[1] == c_.split("## Specification\n", 1)[1]
     assert c0.startswith(C0_TEXT.rstrip()) and c_.startswith(V2.rstrip())
+
+
+# ---------------------------------------------------------------- the specification block (owner, 2026-12-01)
+
+#: A decision records its spec block's hash, so a block never changes for spec_v2: a change is a new version. v1 is
+#: the block of every run before spec_block_v2.
+PINNED_BLOCKS = {
+    "spec_block_v1": "00a335289a8afa45a54171f478649f4bee8d296ca11d6bb98feade4c53bbef7b",
+    "spec_block_v2": "963973c007bf246923b5c94048d06fa4e15e8c508946bd0067a409d468669b42",
+}
+
+
+def test_spec_blocks_are_pinned_by_hash_and_v2_is_the_default():
+    assert POLICY.spec.version == "spec_v2"
+    for version, digest in PINNED_BLOCKS.items():
+        block = ai.spec_block(POLICY.spec, version)
+        assert (block.version, block.sha256) == (version, digest)
+        assert block.sha256 == hashlib.sha256(block.text.encode("utf-8")).hexdigest()
+    assert ai.SPEC_BLOCK == "spec_block_v2" and ai.SPEC_BLOCKS == tuple(PINNED_BLOCKS)
+    assert ai.system_prompt(ai.load_prompt(), POLICY.spec).endswith(ai.spec_block(POLICY.spec, "spec_block_v2").text)
+
+
+def test_v2_is_v1_and_the_specs_own_meaning_of_its_outputs():
+    v1 = json.loads(ai.spec_block(POLICY.spec, "spec_block_v1").text)
+    v2 = json.loads(ai.spec_block(POLICY.spec, "spec_block_v2").text)
+    authority = POLICY.spec.authority
+    assert {k: v for k, v in v2.items() if k != "authority"} == v1 and "authority" not in v1
+    assert set(v2["authority"]) == {"provisional", "roles", "dispositions", "refusals"}
+    assert v2["authority"]["dispositions"] == authority["dispositions"]  # as spec_v2 writes them
+    assert v2["authority"]["refusals"] == authority["refusals"]
+    assert v2["authority"]["dispositions"]["rework"].startswith("Rework recommended.")
+    assert v2["authority"]["roles"]["system"] == authority["roles"]["system"]
+    assert set(v2["authority"]["roles"]) == set(authority["roles"])
+
+
+def test_no_names_and_no_scoring_costs_reach_the_model():
+    text = ai.spec_block(POLICY.spec, "spec_block_v2").text
+    for name in ("Siva", "Terrance", "Willis", "TBD"):
+        assert name in json.dumps(POLICY.spec.authority) and name not in text
+    for cost in set(POLICY.spec.authority["scoring_costs"]) - {"provisional"}:
+        assert cost not in text
+    assert "scoring_costs" not in text
+
+
+def test_a_role_whose_text_changed_or_is_new_is_refused_until_reviewed_for_names():
+    import dataclasses
+
+    import pytest
+
+    roles = POLICY.spec.authority["roles"]
+    for changed in ({**roles, "operator": "Alex runs the cell."}, {**roles, "auditor": "Sam checks."}):
+        spec = dataclasses.replace(POLICY.spec, authority={**POLICY.spec.authority, "roles": changed})
+        with pytest.raises(p.PolicyError, match="review it for names"):
+            ai.spec_block(spec, "spec_block_v2")
+        assert ai.spec_block(spec, "spec_block_v1").sha256 == PINNED_BLOCKS["spec_block_v1"]  # v1 has no roles
+    with pytest.raises(ai.ReasonerError, match="spec_block_v9"):
+        ai.spec_block(POLICY.spec, "spec_block_v9")
+
+
+def test_c0_still_gets_no_abstention_or_measurement_rule_from_the_spec_block():
+    """The meanings say what an output is, not when to give it: no threshold, no rule id, no rules-file wording."""
+    text = ai.spec_block(POLICY.spec, "spec_block_v2").text
+    authority = json.loads(text)["authority"]
+    prose_ = " ".join(strings(authority))
+    assert not re.search(r"\bR\d+\b|\d\.\d|\d{2,}|max_reobservations|rules_v", prose_)
+    for phrase in ("consistency check and never the answer", "Decide only from the observation"):
+        assert phrase not in text

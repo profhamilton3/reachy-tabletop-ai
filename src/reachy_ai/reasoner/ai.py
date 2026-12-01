@@ -54,8 +54,12 @@ commits when E does not. Only when E commits is the AI asked (unless nothing was
 answer: E's own disposition never replaces it, and a disagreement between two committed dispositions is not a veto. A
 call that gives no usable answer is reasoner_invalid. In D and F, E's twin gate (R9) checks the AI's destination.
 
-The prompt is config/disposition/prompt_v*.md followed by the specification's designs and tolerances; prompt_v2 by
-default (docs/REASONER_PROMPT.md). It is not tuned on any case, and may not be until the split is frozen (#80 gate 1).
+The prompt is config/disposition/prompt_v*.md followed by the specification block (spec_block()); prompt_v2 by
+default (docs/REASONER_PROMPT.md). spec_block_v2, the default (owner, 2026-12-01), gives the designs and tolerances
+and the spec's own meaning of the dispositions and refusals and its authority roles, without people's names or the
+scoring costs; spec_block_v1, every run before it, gave the designs and tolerances only. Each decision that made a
+call records its block's version and hash (SPEC_BLOCK_RULE_ID). The prompt is not tuned on any case, and may not be
+until the split is frozen (#80 gate 1).
 
 PROMPT CACHING (owner, 2026-11-29)
 The system prompt is the same bytes for every request, so it is sent as one text block marked for the API's prompt
@@ -95,6 +99,19 @@ PROMPT_FILE = "prompt_v2.md"
 #: C0's prompt, the AI alone (owner, 2026-11-30). Only C0 uses it.
 C0_PROMPT_FILE = "prompt_c0.md"
 C0 = "C0"
+#: The specification block after the prompt (spec_block()). Every run up to 9ba2ec8 used v1; v2 is the default
+#: from the owner decision of 2026-12-01, and a decision records the block it was made with (SPEC_BLOCK_RULE_ID).
+SPEC_BLOCK_V1 = "spec_block_v1"
+SPEC_BLOCK_V2 = "spec_block_v2"
+SPEC_BLOCKS = (SPEC_BLOCK_V1, SPEC_BLOCK_V2)
+SPEC_BLOCK = SPEC_BLOCK_V2
+#: The spec's authority roles in v2 (owner, 2026-12-01: no people's names go to the API). Per role: the opening
+#: that names people, as spec_v2 writes it, and the role words sent instead; None for a role that names nobody.
+ROLE_WORDS = {
+    "system": (None, None),
+    "operator": ("Siva on the robot, Terrance in the sim.", "The person at the cell, on the robot or in the sim."),
+    "quality_authority": ("Willis, provisional.", "Provisional."),
+}
 
 ENABLE_ENV = "REACHY_AI_REASONER"
 MODEL_ENV = "REACHY_AI_REASONER_MODEL"
@@ -130,8 +147,11 @@ NO_MEASUREMENT_WHY = "no observation measurements"
 RAW_REPLY_RULE_ID = "AI_REPLY"
 #: The call's token and cache use, as JSON (USAGE_FIELDS, and the cache entry asked for).
 USAGE_RULE_ID = "AI_USAGE"
+#: The specification block the call was made with, as JSON {"version", "sha256"} (owner, 2026-12-01). Kept with
+#: every decision that made a call; a decision without it was made before spec_block_v2, with spec_block_v1.
+SPEC_BLOCK_RULE_ID = "AI_SPEC_BLOCK"
 #: Reasons that are the decision's record, not reasons for it: a viewer does not show them as the system's.
-METADATA_RULE_IDS = (RAW_REPLY_RULE_ID, USAGE_RULE_ID)
+METADATA_RULE_IDS = (RAW_REPLY_RULE_ID, USAGE_RULE_ID, SPEC_BLOCK_RULE_ID)
 EMPTY_REPLY = "(empty reply)"
 #: A rationale with fewer words is no rationale (owner, 2026-11-30: the pilot's "Placeholder.").
 MIN_RATIONALE_WORDS = 5
@@ -195,10 +215,35 @@ def check_prompt(configuration: str, prompt: Prompt) -> None:
         raise ReasonerError(f"{C0_PROMPT_FILE} is C0's prompt: configuration {configuration} cannot run with it")
 
 
-def system_prompt(prompt: Prompt, spec: p.Spec) -> str:
-    """The prompt file, then the specification's designs and tolerances (the spec file has its own hash). Scoring
-    costs, authority notes and the rules file are left out. The same block follows every prompt, so C0 and C differ
-    only in the prompt file."""
+@dataclass(frozen=True)
+class SpecBlock:
+    """The specification as the model sees it: a version of this module's block, its text and the text's SHA-256."""
+    version: str
+    text: str
+    sha256: str
+
+
+def _role_words(role: str, text: str) -> str:
+    """A role's text with people's names replaced by role words. PolicyError if a role this module knows no longer
+    reads as reviewed, or a role is new: its text is checked for names before it is sent."""
+    if role not in ROLE_WORDS:
+        raise p.PolicyError(f"authority role {role!r} is new: review it for names before it goes to the model")
+    named, words = ROLE_WORDS[role]
+    if named is None:
+        return text
+    if not text.startswith(named):
+        raise p.PolicyError(f"authority role {role!r} has changed: review it for names before it goes to the model")
+    return words + text[len(named):]
+
+
+def spec_block(spec: p.Spec, version: str = SPEC_BLOCK) -> SpecBlock:
+    """The specification block of SPEC_BLOCKS that follows every prompt (the spec file has its own hash).
+    spec_block_v1: the designs, the tolerances and approved_rework_operation. spec_block_v2 (owner, 2026-12-01): v1
+    and the spec's own meaning of its outputs, from its authority section: the dispositions, the refusals and the
+    roles, with people's names replaced by role words (ROLE_WORDS). Left out of both: the scoring costs, the quality
+    authority's name and the rules file, so C0 still has no abstention or measurement rule."""
+    if version not in SPEC_BLOCKS:
+        raise ReasonerError(f"spec block {version!r} is not one of {', '.join(SPEC_BLOCKS)}")
     document = {
         "version": spec.version,
         "provisional": spec.provisional,
@@ -206,7 +251,22 @@ def system_prompt(prompt: Prompt, spec: p.Spec) -> str:
         "tolerances_mm": {name: getattr(spec, name) for name in p.TOLERANCES},
         "approved_rework_operation": spec.approved_rework_operation,
     }
-    return f"{prompt.text.rstrip()}\n\n## Specification\n\n{json.dumps(document, indent=2)}\n"
+    if version == SPEC_BLOCK_V2:
+        authority = spec.authority
+        document["authority"] = {
+            "provisional": authority["provisional"],
+            "roles": {role: _role_words(role, text) for role, text in authority["roles"].items()},
+            "dispositions": authority["dispositions"],
+            "refusals": authority["refusals"],
+        }
+    text = json.dumps(document, indent=2) + "\n"
+    return SpecBlock(version=version, text=text, sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
+
+
+def system_prompt(prompt: Prompt, spec: p.Spec, block: str = SPEC_BLOCK) -> str:
+    """The prompt file, then the specification block (spec_block()). The same block follows every prompt, so C0 and
+    C differ only in the prompt file."""
+    return f"{prompt.text.rstrip()}\n\n## Specification\n\n{spec_block(spec, block).text}"
 
 
 def model_input(request: c.Request, configuration: str) -> dict:
@@ -355,8 +415,11 @@ def _failure_label(exc: BaseException) -> str:
 # ---------------------------------------------------------------- the reasoner
 
 class AIReasoner:
-    def __init__(self, provider: Provider) -> None:
+    def __init__(self, provider: Provider, spec_block_version: str = SPEC_BLOCK) -> None:
+        if spec_block_version not in SPEC_BLOCKS:
+            raise ReasonerError(f"spec block {spec_block_version!r} is not one of {', '.join(SPEC_BLOCKS)}")
         self.provider = provider
+        self.spec_block_version = spec_block_version
         self.lock = threading.RLock()
         # (case_id, configuration) -> request_ids. Covers a call whose decision could not then be stored.
         self._called: dict[tuple[str, str], set[str]] = {}
@@ -380,12 +443,14 @@ class AIReasoner:
                            1 + policy.rules.max_reobservations)
             veto = p.decide(request, policy, "E", code_sha) if configuration == "F" else None
             # built before the claim: an error up to here has spent nothing
-            system = system_prompt(prompt, policy.spec)
+            block = spec_block(policy.spec, self.spec_block_version)
+            system = system_prompt(prompt, policy.spec, block.version)
             user = json.dumps(model_input(request, configuration), sort_keys=True, allow_nan=False)
             hashes = dataclasses.replace(policy.hashes(), prompt_sha256=prompt.sha256)
             self._called.setdefault(claim, set()).add(request.request_id)
 
-        record: list[c.Reason] = []  # the call's usage, once there is a reply: kept last, whatever is decided
+        # the call's record: the spec block, then the usage once there is a reply; kept last, whatever is decided
+        record: list[c.Reason] = []
 
         def decision(disposition, refusal, reasons, confidence=None, route=None):
             return c.Decision(
@@ -412,6 +477,8 @@ class AIReasoner:
                    f"the AI reasoner was not called. {more}")
             return decision("remeasure", None, [c.Reason(NO_MEASUREMENT_RULE_ID, why)], route=route)
 
+        record.append(c.Reason(SPEC_BLOCK_RULE_ID, json.dumps({"version": block.version, "sha256": block.sha256},
+                                                              sort_keys=True)))
         try:
             reply = self.provider.complete(system, user)
         except Exception as exc:  # noqa: BLE001 - whatever failed, there is no usable reply
@@ -460,7 +527,8 @@ def _unusable(exc: InvalidReply) -> c.Reason:
 def rescore(decision: c.Decision, request: c.Request) -> c.Decision:
     """A stored AI decision under today's reply checks, with no call: the decision decide() now makes from the reply
     the decision kept. Unchanged when no reply was kept (no call, or a failed one) or the reply still passes;
-    otherwise reasoner_invalid with the same reasons decide() gives: why, then the kept reply, then the call's usage.
+    otherwise reasoner_invalid with the same reasons decide() gives: why, then the kept reply, then the call's record
+    (the spec block, when the decision has one, and the usage).
     The store keeps the decision as it was made; a re-score is reported beside it."""
     if decision.request_id != request.request_id:
         raise ReasonerError(f"decision for {decision.request_id} re-scored against request {request.request_id}")
@@ -470,10 +538,10 @@ def rescore(decision: c.Decision, request: c.Request) -> c.Decision:
     try:
         check_reply(kept[0].text, request)
     except InvalidReply as exc:
-        usage = [r for r in decision.reasons if r.rule_id == USAGE_RULE_ID]
+        record = [r for r in decision.reasons if r.rule_id in (SPEC_BLOCK_RULE_ID, USAGE_RULE_ID)]
         return dataclasses.replace(decision, disposition=None, refusal="reasoner_invalid", remeasure_route=None,
                                    destination=p.destination_for(None), confidence=None,
-                                   reasons=(_unusable(exc), kept[0], *usage))
+                                   reasons=(_unusable(exc), kept[0], *record))
     return decision
 
 
