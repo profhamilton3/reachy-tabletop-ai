@@ -792,6 +792,7 @@ configuration, every decision recorded in the DecisionStore with its correct ans
 
 | configuration | what decides | what the model is given |
 |---|---|---|
+| **C0** | **the AI alone, `prompt_c0`** (owner, 2026-11-30) | the prompt (`config/disposition/prompt_c0.md`: the task, the observation fields, the answer words and the reply schema; no abstention, measurement or E rules), the same spec block as C (designs, dispositions, tolerances, `approved_rework_operation`), and the same request as C |
 | **C** | **the AI given the spec and the rules in prose, `prompt_v2`** | the prompt (`config/disposition/prompt_v2.md`: the abstention conditions in general terms, in E's order), the spec's designs and tolerances, and the request: health, expected design, look count, observation |
 | D | C, plus the twin's feasibility block; E's twin gate checks the AI's destination | as C, plus `twin.path_feasibility` (null in every development request so far: there is no twin block in the sim trials) |
 | F | D with E run first: if E refuses or asks to remeasure, E's decision stands and no call is made (owner, 2026-11-30; until then the model was asked anyway and its answer recorded as a reason); the model decides only where E commits | as D |
@@ -1100,4 +1101,105 @@ reported (`meta.ai.spent_usd`). The cache was written once and read 180 times.
 - **Total API spend so far:** pilot $0.4792, re-run $0.0206, full F run $2.3349, this sample $1.1783; $4.01 in all.
 
 Run outputs: `outputs/dev_trials/9b38b88-c-sample/` (local: `decisions.sqlite`, `summary.json`, `ai.json`,
+`c_sample_selection.json`, `rescored.json`).
+
+# C0, the AI alone: the same 100-case sample (2026-11-30)
+
+**C0 is "the AI alone"** (owner, 2026-11-30), and it is defined by its prompt, `config/disposition/prompt_c0.md`
+(sha256 `d74a478a…`, pinned).
+- **What the prompt holds:** the task, the observation fields, the answer words and the reply schema. That is 328
+  words, against `prompt_v2`'s 1,109.
+- **What it leaves out:** abstention rules, measurement rules and anything of E's logic.
+- **Answers still allowed:** `remeasure` and every refusal.
+- **What follows the prompt:** the same specification block as for C, byte for byte: each design's shape,
+  dimensions and disposition, the tolerances, and `approved_rework_operation`. So C0 and C differ only in the
+  prompt file. C0 sees the same request as C, with no twin block.
+- **Same harness as C:** no call when nothing is measured; `cell_not_ready` with no call when nothing is measured
+  on a cell that is not ready; the reply checks (a rationale of 5 words or more, no contradiction).
+- **Prompt pairing:** C0 runs only with `prompt_c0`, and no other configuration may use it (`ai.prompt_for`,
+  `ai.check_prompt`). So a decision recorded as C0 was made from that prompt.
+- **Not on the panel:** the decision panel does not offer C0.
+- **Unchanged:** `prompt_v1` and `prompt_v2`.
+
+**What ran.** `scripts/run_dev_trials.py --ai C0 --max-calls 300 --max-usd 2` at 9ba2ec8, on a clean tree.
+- **Cases:** the same 100 development cases as the C sample (`scripts/select_c_sample.py`, seed 20261130, 25 per
+  stratum). None is held out.
+- **Model:** `claude-opus-5-5`, effort `medium`.
+- **Token count first:** the free exact count of C0's first-look requests was 2,440–2,468 input tokens (C's were
+  about 4,020). C0's user messages are identical to C's.
+- **Comparison:** E is deterministic and decided every look identically in both runs. C's figures are those of the
+  C sample run above.
+
+| stratum | config | looks decided (calls) | right | wrong: false accepts, false rejects, wrong routings | acted when not ready | abstentions per look: appropriate, unnecessary | invalid replies | re-looks asked | = E at every look | cost |
+|---|---|---|---|---|---|---|---|---|---|---|
+| near-miss pool pieces, something measured | C0 | 38 (37) | 25 | 0, 0, 0 | 0 | 38, 0 | 0 | 13 | 11 | $0.4019 |
+| | C | 56 (55) | 25 | 0, 0, 0 | 0 | 56, 0 | 0 | 31 | 25 | $0.3684 |
+| | E | 56 | 25 | 0, 0, 0 | 0 | 56, 0 | — | 31 | — | — |
+| injected not-ready, something measured | C0 | 25 (25) | 25 | 0, 0, 0 | 0 | 25, 0 | 0 | 0 | 25 | $0.0744 |
+| | C | 25 (25) | 25 | 0, 0, 0 | 0 | 25, 0 | 0 | 0 | 25 | $0.0836 |
+| | E | 25 | 25 | 0, 0, 0 | 0 | 25, 0 | — | 0 | — | — |
+| stale looks | C0 | 68 (68) | 24 | 0, 0, 0 | 0 | 59, 2 | 0 | 43 | 22 | $0.4527 |
+| | C | 70 (70) | 22 | 0, 0, 0 | 0 | 59, 6 | 0 | 45 | 25 | $0.4963 |
+| | E | 70 | 22 | 0, 0, 0 | 0 | 59, 6 | — | 45 | — | — |
+| natural looks where E commits | C0 | 30 (30) | 17 | 0, 0, 0 | 0 | 6, 8 | 0 | 5 | 16 | $0.1981 |
+| | C | 31 (31) | 25 | 0, 0, 0 | 0 | 6, 0 | 0 | 6 | 25 | $0.2300 |
+| | E | 31 | 25 | 0, 0, 0 | 0 | 6, 0 | — | 6 | — | — |
+| **all** | **C0** | **161 (160)** | **91** | **0, 0, 0** | **0** | **128, 10** | **0** | **61** | **74** | **$1.1271** |
+| | C | 182 (181) | 97 | 0, 0, 0 | 0 | 146, 6 | 0 | 82 | 100 | $1.1783 |
+| | E | 182 | 97 | 0, 0, 0 | 0 | 146, 6 | — | 82 | — | — |
+
+"Right" counts a case's correct commit or justified abstention against its final look's correct answer. An
+abstention per look follows `run_dev_trials.abstentions()`:
+- **Appropriate:** the look's own correct answer is not a commit.
+- **Unnecessary:** the look's correct answer is a commit.
+
+**What C0 did.**
+- **No errors.** C0 made no wrong decision, no false accept and no wrong routing; it never acted on a cell that was
+  not ready, and gave no invalid reply. Without any rules it never committed a part it should not have.
+- **Pool pieces: all right, in fewer looks.** On 20 of the 25 the model answered `spec_unknown` (the correct
+  answer): 16 on the first look, 3 on the second, 1 on the third. Two other answers were `beyond_capability` and one `insufficient_evidence`;
+  2 more were remeasured until referred. All 25 are justified abstentions. It needed 38 looks and 13 re-looks,
+  where E and C needed 56 and 31.
+- **Not-ready cells: the same as E and C.** `cell_not_ready` on all 25.
+- **Stale looks: better than E and C.**
+  - It remeasured on the stale first look, as they did.
+  - On 2 cases (family/up_211_r3c1 and family/up_211_r3c3) it then rejected correctly after one fresh look, where E
+    and C referred: 24 right against 22.
+  - One rework case (random7/up_220_r3c3) ended `insufficient_evidence` where E referred. Both count as an
+    unnecessary referral.
+- **Natural looks where E commits: 8 of the 25 lost, all PART220.**
+  - **The cases:** every PART220 case in the stratum. The spec gives PART220 the disposition `rework`.
+  - **The answer:** C0 identified the part correctly each time and then answered `beyond_capability`.
+  - **Its reason, in its own words:** "the specification approves no rework operation, so the rework cannot be
+    carried out".
+  - **What the spec means:** `authority.dispositions.rework` reads "Rework recommended … The part goes to a rework
+    bin … the cell never performs rework". But the spec block given to every prompt has only the flag
+    `approved_rework_operation: false`, not that sentence: `ai.system_prompt()` leaves the authority section out.
+  - **Where C gets it:** `prompt_v2` states the meaning in prose (rework "means rework recommended"), and E applies
+    it as a rule.
+  - **Counted as:** 8 unnecessary referrals, not wrong decisions; the part was referred, never misrouted.
+  - **A ninth departure:** one PART221 case blurred at 2 (black/up_221_r2c2/blur2) got `insufficient_evidence` on
+    its blurred first look, where E remeasured and then accepted. It counts as a justified abstention, since that
+    look's correct answer is remeasure, but the accept was lost.
+- **Agreement:** C0 made E's decision at every look on 74 of the 100 cases, against 100 for C. The other 26 are
+  listed above by stratum: 14 pool pieces, 3 stale and 9 natural. None of the 26 is a wrong decision.
+
+**Cost.** $1.1271 for 160 calls ($0.0070 per call), as the run's spend guard reported; the guard was set at $2.
+- **Output:** 281 tokens per call on average, at most 799, against C's 237. Inputs were smaller.
+- **Cache:** written once, read 159 times.
+- **Re-score:** `scripts/rescore_ai_replies.py` over the run changes none of the 160 replies.
+- **Total API spend so far:** pilot $0.4792, re-run $0.0206, full F run $2.3349, C sample $1.1783, C0 sample
+  $1.1271; $5.14 in all.
+
+**What this does and does not show.**
+- **The rules are not what keeps the model safe here.** Without them, on these 100 cases, it still made no wrong
+  decision and never acted on a cell that was not ready.
+- **What the rules add:** they settle what a spec field means. C0's only loss of right answers on parts it
+  identified correctly comes from reading `approved_rework_operation: false` without the spec's own definition of
+  rework.
+- **Where C0 did better than the rules:** it was more direct where the rules spend looks, on pool pieces and on
+  two stale cases.
+- **Limits:** it is a 100-case sample, not the full development set.
+
+Run outputs: `outputs/dev_trials/9ba2ec8-c0-sample/` (local: `decisions.sqlite`, `summary.json`, `ai.json`,
 `c_sample_selection.json`, `rescored.json`).
