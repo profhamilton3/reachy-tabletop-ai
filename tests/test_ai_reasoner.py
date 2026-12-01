@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "disposition" / "valid" / "request"
 POLICY = p.load_policy()
 PROMPT = ai.load_prompt()
+PROMPTS = {k: ai.prompt_for(k) for k in ai.AI_CONFIGURATIONS}
 SHA = "abcdef1"
 SECRET = "sk-ant-test-SECRET-0123456789"
 COMMITTING = ("accept", "reject", "rework")
@@ -88,8 +89,13 @@ def not_ready(req):
 ALL_PATHS = {"left_tray": True, "right_tray": True, "rework_tray": True}
 
 
+def prompt_of(configuration):
+    """Each configuration's own prompt: prompt_c0 for C0 (the AI alone), prompt_v2 for the others."""
+    return PROMPTS.get(configuration, PROMPT)  # a configuration that is not an AI one is refused before its prompt
+
+
 def run(req, configuration, stub):
-    return ai.AIReasoner(stub).decide(req, POLICY, PROMPT, configuration, SHA)
+    return ai.AIReasoner(stub).decide(req, POLICY, prompt_of(configuration), configuration, SHA)
 
 
 def rules_of(decision):
@@ -121,7 +127,7 @@ def test_every_allowed_answer_makes_a_valid_decision(configuration, answer):
     assert decision.destination == {"accept": "left_tray", "reject": "right_tray",
                                     "rework": "rework_tray"}.get(answer, "none")
     assert (decision.configuration, decision.model_id, decision.confidence) == (configuration, "model-stub", 0.8)
-    assert decision.policy == dataclasses.replace(POLICY.hashes(), prompt_sha256=PROMPT.sha256)
+    assert decision.policy == dataclasses.replace(POLICY.hashes(), prompt_sha256=prompt_of(configuration).sha256)
     assert rules_of(decision)[0] == "AI" and decision.reasons[-1] == c.Reason(ai.RAW_REPLY_RULE_ID, stub.text)
     assert "the model's own words" not in words_shown(decision)
     assert len(stub.calls) == 1
@@ -303,7 +309,7 @@ def test_at_most_three_calls_per_case_the_first_look_and_two_re_observations(con
     assert CAP == 3
     stub = Stub(reply("remeasure"))
     reasoner = ai.AIReasoner(stub)
-    routes = [reasoner.decide(request(count=n), POLICY, PROMPT, configuration, SHA).remeasure_route
+    routes = [reasoner.decide(request(count=n), POLICY, prompt_of(configuration), configuration, SHA).remeasure_route
               for n in range(CAP)]
     assert routes == ["reobserve", "reobserve", "refer"]
     fourth = request(count=3)
@@ -311,7 +317,7 @@ def test_at_most_three_calls_per_case_the_first_look_and_two_re_observations(con
     understated = dataclasses.replace(request(count=0), request_id="req-case-1-again")
     for again in (fourth, understated):
         with pytest.raises(ai.AlreadyCalled, match="has had its 3 AI decisions"):
-            reasoner.decide(again, POLICY, PROMPT, configuration, SHA)
+            reasoner.decide(again, POLICY, prompt_of(configuration), configuration, SHA)
     assert len(stub.calls) == CAP
 
 
@@ -846,3 +852,36 @@ def test_a_rescore_leaves_a_good_reply_a_decision_without_a_call_and_an_invalid_
         assert ai.rescore(decision, req) is decision
     with pytest.raises(ai.ReasonerError, match="re-scored against"):
         ai.rescore(good, request(count=1))
+
+
+# ---------------------------------------------------------------- C0, the AI alone (owner, 2026-11-30)
+
+def test_c0_runs_with_its_own_prompt_and_no_other_configuration_does():
+    stub = Stub(reply("accept"))
+    with pytest.raises(ai.ReasonerError, match="C0 is the AI alone"):
+        ai.AIReasoner(stub).decide(request(), POLICY, PROMPT, "C0", SHA)
+    for configuration in ("C", "D", "F"):
+        with pytest.raises(ai.ReasonerError, match="is C0's prompt"):
+            ai.AIReasoner(stub).decide(request(), POLICY, ai.prompt_for("C0"), configuration, SHA)
+    assert stub.calls == []  # refused before any call
+    decision = run(request(), "C0", stub)
+    assert decision.configuration == "C0" and decision.policy.prompt_sha256 == ai.prompt_for("C0").sha256
+    assert decision.disposition == "accept" and len(stub.calls) == 1
+    system, _ = stub.calls[0]
+    assert system == ai.system_prompt(ai.prompt_for("C0"), POLICY.spec)
+    assert c.loads_decision(c.dumps(decision)) == decision  # the contract knows C0
+
+
+def test_c0_has_cs_guards_and_no_twin():
+    req = with_twin(request(), right_tray=False)  # a twin that would refuse reject in D
+    stub = Stub(reply("reject"))
+    decision = run(req, "C0", stub)
+    assert decision.disposition == "reject" and rules_of(decision) == ["AI", ai.RAW_REPLY_RULE_ID]  # no twin gate
+    assert "twin" not in json.loads(stub.calls[0][1])
+    for req, expected in ((request(**UNMEASURED), ("remeasure", None, "reobserve")),
+                          (not_ready(request(**UNMEASURED)), (None, "cell_not_ready", None))):
+        stub = Stub(reply("accept"))
+        assert decision_of(run(req, "C0", stub)) == expected and stub.calls == []  # no call
+    for text in ('{"answer":"cell_not_ready","confidence":0.0,"rationale":"Placeholder."}',
+                 reply("cell_not_ready", rationale="the cell does not look ready to me")):
+        assert run(request(), "C0", Stub(text)).refusal == "reasoner_invalid"  # the reply checks

@@ -50,7 +50,8 @@ POLICY_FILES = {"spec": ("spec_v*.yaml", p.SPEC_FILE), "rules": ("rules_v*.yaml"
                 "prompt": ("prompt_v*.md", ai.PROMPT_FILE), "split": ("split_v*.yaml", p.SPLIT_FILE)}
 CONFIGURATION_LABELS = {
     "A": "fixed rule table", "B": "A with re-observation", "E": "deterministic, uncertainty-aware",
-    "C": "AI reasoner alone", "D": "AI with the twin's feasibility", "F": "D with E as a refusal-only veto"}
+    "C": "AI with the rules in prose (prompt_v2)", "D": "AI with the twin's feasibility",
+    "F": "D with E as a refusal-only veto"}
 LEARNING_RULE_ID = "LEARNING"
 LEARNING_TEXT = "Recorded in learning mode: the operator is asked to rate this decision."
 PAIR_NOTE = ("A single captured pair is not part perception: it is kept as evidence, and kind, sizes, hole and "

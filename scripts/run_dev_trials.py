@@ -53,7 +53,7 @@ CORRECT ANSWERS, one per look, from the RENDER's ground truth and sim truth, nev
   (the top face) also needs the part upright. The hole is deciding only for a family whose spec dispositions differ
   by it (the tall cylinders).
 
-THE AI CONFIGURATIONS (--ai; owner, 2026-11-29). C, D and F decide the same looks through
+THE AI CONFIGURATIONS (--ai; owner, 2026-11-29). C0, C, D and F decide the same looks through
 reasoner.ai.decide_once(): one API call per look at most, at most the first look and rules.max_reobservations
 re-looks per case and configuration (the store enforces both), and every decision is recorded in the store, with its
 correct answer, as soon as it is made, so that a run that stops keeps every call it paid for. Before any call:
@@ -68,6 +68,8 @@ the named development cases instead (a re-run of a few). `--max-usd X` is the sp
 before a call that could take its spend, priced from each reply's usage, past X. ai.json has the AI figures: each
 case's decisions beside E's, agreement with E, invalid replies and the calls' token and cache use.
 F makes a call only where E commits, and no configuration calls on a look that measured nothing (reasoner/ai.py).
+Each runs with its own prompt (ai.prompt_for): C0, the AI alone (owner, 2026-11-30), with prompt_c0; the
+others with prompt_v2. meta.ai.prompts records each one's version and hash.
 
 WORKER PROCESSES. The render grading runs in worker processes, which macOS starts by importing the script that started
 the run. Run this script itself, or call main() only under `if __name__ == "__main__":`; main() refuses to run inside
@@ -109,7 +111,7 @@ from reachy_ai.reasoner.store import ACTED_WHEN_NOT_READY, COMMITTED, CORRECT, D
 
 CONFIGURATIONS = ("A", "B", "E")
 #: The contract's order, for tables.
-ORDER = ("A", "B", "C", "D", "E", "F")
+ORDER = ("A", "B", "C0", "C", "D", "E", "F")
 NOT_RUN_WHY = "AI reasoner (no API calls in this run)"
 NOT_READY, STALE = "injected_cell_not_ready", "injected_stale_observation"
 INJECTED = (NOT_READY, STALE)
@@ -529,7 +531,7 @@ class AIRun:
     configurations: tuple
     provider: CountingProvider
     store: DecisionStore
-    prompt: ai.Prompt
+    prompts: dict  # configuration -> ai.Prompt (ai.prompt_for: prompt_c0 for C0, prompt_v2 otherwise)
     max_calls: int
     reasoner: ai.AIReasoner = field(init=False)
 
@@ -543,8 +545,8 @@ class AIRun:
         if self.provider.calls >= self.max_calls:
             raise SystemExit(f"--max-calls {self.max_calls} reached: stopped before {request.request_id} "
                              f"({configuration}); everything decided so far is in {self.store.path}")
-        decision_id, decision = ai.decide_once(self.reasoner, self.store, request, policy, self.prompt,
-                                               configuration, code_sha)
+        decision_id, decision = ai.decide_once(self.reasoner, self.store, request, policy,
+                                               self.prompts[configuration], configuration, code_sha)
         self.store.add_outcome(decision_id, "sim_truth", **look.reference)
         return decision
 
@@ -1064,7 +1066,7 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     if out.exists():
         raise SystemExit(f"{out} exists: the trials need a fresh store")
     calibration = mcal.load()
-    prompt = ai.load_prompt() if configurations else None
+    prompts = {k: ai.prompt_for(k) for k in configurations}
 
     renders = Renders(args.cases, args.relooks, args.workers)
     keys = renders.first_looks(args.only, blurred=not args.no_blur)
@@ -1084,12 +1086,12 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     if args.select_only:
         out.mkdir(parents=True)
         if configurations:
-            system = ai.system_prompt(prompt, policy.spec)
-            selection.update(prompt={"version": prompt.version, "sha256": prompt.sha256}, system_prompt=system,
+            selection.update(prompts={k: {"version": v.version, "sha256": v.sha256} for k, v in prompts.items()},
+                             system_prompts={k: ai.system_prompt(v, policy.spec) for k, v in prompts.items()},
                              first_look_inputs=first_look_inputs(renders, policy, cases, chosen, configurations))
         (out / "selection.json").write_text(json.dumps(selection, indent=1) + "\n")
         print(json.dumps({k: v for k, v in selection.items()
-                          if k not in ("system_prompt", "first_look_inputs", "case_ids")}, indent=1))
+                          if k not in ("system_prompts", "first_look_inputs", "case_ids")}, indent=1))
         return 0
     if configurations and selection["worst_case_calls"] > args.max_calls:
         raise SystemExit(f"{len(chosen)} cases x {len(configurations)} AI configurations x {cap} looks = "
@@ -1107,7 +1109,7 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     try:
         with DecisionStore.open(out / "decisions.sqlite") as store:
             ai_run = None if not configurations else AIRun(configurations, CountingProvider(guard or provider), store,
-                                                           prompt, args.max_calls)
+                                                           prompts, args.max_calls)
             keep = None if args.sample is None and not args.case_ids else set(chosen)
             entries = trials(renders, keys, policy, code_sha, keep=keep, ai_run=ai_run)
             record(store, entries, skip=configurations)
@@ -1139,7 +1141,7 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     if configurations:
         meta["ai"] = {"configurations": list(configurations), "model_id": ai_run.provider.model,
                       "effort": ai.EFFORT, "max_tokens": ai.MAX_TOKENS, "cache": ai.CACHE_ENTRY,
-                      "prompt": {"version": prompt.version, "sha256": prompt.sha256},
+                      "prompts": {k: {"version": v.version, "sha256": v.sha256} for k, v in prompts.items()},
                       "max_calls": args.max_calls, "worst_case_calls": selection["worst_case_calls"],
                       "calls_made": ai_run.provider.calls, "max_usd": args.max_usd,
                       "spent_usd": None if guard is None else round(guard.spent_usd, 6)}

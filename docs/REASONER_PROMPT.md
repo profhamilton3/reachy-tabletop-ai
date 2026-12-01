@@ -118,3 +118,22 @@ versions are not named, because the model needs the condition, not the bookkeepi
   the general rule until the policy says otherwise.
 - **Cost.** v2 is longer than v1: 7,400 bytes against 2,807, about 2.6 times as many. It is the same for every
   request, so it can be cached. `ai.py` does not ask for caching yet.
+
+## prompt_c0: configuration C0, the AI alone (owner, 2026-11-30)
+
+`config/disposition/prompt_c0.md` (sha256 `d74a478a…`, pinned in `tests/test_reasoner_prompt.py`) is C0's prompt,
+and only C0's (`ai.prompt_for`, `ai.check_prompt`).
+- **What it gives:** the task, the observation fields, the answer words (`remeasure` and every refusal included)
+  and the reply schema, verbatim.
+- **What it leaves out:** abstention rules, measurement rules and anything of E's logic. A test keeps conditional
+  wording, rule words and thresholds out of it.
+- **What follows it:** the specification block, the same one as for every prompt. C0 and C therefore differ only in
+  the prompt file.
+- **Unchanged:** `prompt_v1` and `prompt_v2`.
+
+One effect, seen in the 100-case C0 sample (`docs/DEV_RESULTS_SIM.md`):
+- **The gap:** the spec block carries `approved_rework_operation: false`, but not the spec's definition of rework
+  (`authority.dispositions.rework`: "rework recommended", the part goes to a rework bin).
+- **What C0 did:** read the flag alone as "the rework cannot be carried out" and answered `beyond_capability` for
+  PART220.
+- **Why C does not:** `prompt_v2` states that meaning in prose.
