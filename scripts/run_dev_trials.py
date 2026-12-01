@@ -908,6 +908,12 @@ def label(decision: c.Decision) -> str:
     return decision.disposition + (f":{decision.remeasure_route}" if decision.remeasure_route else "")
 
 
+def spec_block_record(policy: disposition.Policy) -> dict:
+    """The specification block every AI call of this run is made with (ai.SPEC_BLOCK): its version and hash."""
+    block = ai.spec_block(policy.spec)
+    return {"version": block.version, "sha256": block.sha256}
+
+
 def made_call(decision: c.Decision) -> bool:
     """True if the decision spent an API call: it keeps a reply or a usage, or says the call failed."""
     return (any(r.rule_id in ai.METADATA_RULE_IDS for r in decision.reasons)
@@ -1087,6 +1093,7 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
         out.mkdir(parents=True)
         if configurations:
             selection.update(prompts={k: {"version": v.version, "sha256": v.sha256} for k, v in prompts.items()},
+                             spec_block=spec_block_record(policy),
                              system_prompts={k: ai.system_prompt(v, policy.spec) for k, v in prompts.items()},
                              first_look_inputs=first_look_inputs(renders, policy, cases, chosen, configurations))
         (out / "selection.json").write_text(json.dumps(selection, indent=1) + "\n")
@@ -1142,6 +1149,7 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
         meta["ai"] = {"configurations": list(configurations), "model_id": ai_run.provider.model,
                       "effort": ai.EFFORT, "max_tokens": ai.MAX_TOKENS, "cache": ai.CACHE_ENTRY,
                       "prompts": {k: {"version": v.version, "sha256": v.sha256} for k, v in prompts.items()},
+                      "spec_block": spec_block_record(policy),
                       "max_calls": args.max_calls, "worst_case_calls": selection["worst_case_calls"],
                       "calls_made": ai_run.provider.calls, "max_usd": args.max_usd,
                       "spent_usd": None if guard is None else round(guard.spent_usd, 6)}

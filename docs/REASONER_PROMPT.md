@@ -1,8 +1,8 @@
 # Reasoner prompt (#83, part of #80)
 
-The AI reasoner (configurations C, D and F, `src/reachy_ai/reasoner/ai.py`) sends a system prompt and one user message
-per observation. The system prompt is a file, `config/disposition/prompt_v*.md`, followed by the specification's
-designs and tolerances, which `ai.system_prompt()` appends as JSON. The user message is `ai.model_input()`: health,
+The AI reasoner (configurations C0, C, D and F, `src/reachy_ai/reasoner/ai.py`) sends a system prompt and one user
+message per observation. The system prompt is a file, `config/disposition/prompt_*.md`, followed by the specification
+block, which `ai.system_prompt()` appends as JSON (`ai.spec_block()`; see "The specification block" below). The user message is `ai.model_input()`: health,
 the expected design, the look count, the observation, and in D and F the twin's path feasibility.
 
 | file | SHA-256 | status |
@@ -84,8 +84,9 @@ versions are not named, because the model needs the condition, not the bookkeepi
 - **Thresholds as numbers.** The prompt names the tolerance fields and the model reads the values from the appended
   specification. When the spec changes, the prompt does not.
 - **Colour.** No spec version declares a colour requirement, and `model_input` does not send colour.
-- **Authority roles and names, the split, case or instance names, rule ids.** None of them is needed to decide, and
-  some (an instance name) would state the answer.
+- **People's names, the split, case or instance names, rule ids.** None of them is needed to decide, and some (an
+  instance name) would state the answer. The authority roles themselves now follow every prompt in the specification
+  block (spec_block_v2, below), with role words in place of names.
 - **Anything specific to a held-out combination** (`split_v0.yaml` `held_out`: holed blocks lying, tall cylinders
   partly occluded, a part inconsistent with the twin, a defocused short part, the two injected cell faults).
   - The general conditions that also cover them stay. They come from the contract and the rules, not from those
@@ -137,3 +138,27 @@ One effect, seen in the 100-case C0 sample (`docs/DEV_RESULTS_SIM.md`):
 - **What C0 did:** read the flag alone as "the rework cannot be carried out" and answered `beyond_capability` for
   PART220.
 - **Why C does not:** `prompt_v2` states that meaning in prose.
+
+## The specification block (owner, 2026-12-01)
+
+The JSON after `## Specification` is versioned by `ai.spec_block()`, and both versions are pinned by hash in
+`tests/test_reasoner_prompt.py`. The hashes are of the block's text under `spec_v2`.
+
+| block | SHA-256 | what it holds | used by |
+|---|---|---|---|
+| `spec_block_v1` | `00a335289a8afa45a54171f478649f4bee8d296ca11d6bb98feade4c53bbef7b` | the designs, the tolerances, `approved_rework_operation` | every run before 2026-12-01: the pilot, the full F run, the C sample, the first C0 sample |
+| `spec_block_v2` | `963973c007bf246923b5c94048d06fa4e15e8c508946bd0067a409d468669b42` | v1, and from the spec's `authority` section: `provisional`, `roles`, `dispositions`, `refusals` | the default (`ai.SPEC_BLOCK`), every AI configuration |
+
+- **Why v2:** the owner decided that every AI configuration sees the spec's own meaning of its outputs, e.g. rework
+  is "Rework recommended. ... The part goes to a rework bin and quality_authority is notified". These are the meaning
+  of the outputs, not E's decision rules, so C0 still gets no abstention or measurement rule. A test keeps rule ids,
+  thresholds and the rules file's wording out of the block's authority part.
+- **What stays out:** the scoring costs (metric weights, not meanings), the quality authority's name, and people's
+  names. `ai.ROLE_WORDS` replaces the opening of the `operator` and `quality_authority` roles, which name people, with
+  role words. A role whose text no longer starts as reviewed, or a new role, is refused (`PolicyError`) until it is
+  reviewed for names.
+- **What is recorded:** each decision that made a call keeps `{"version", "sha256"}` of its block as the reason
+  `AI_SPEC_BLOCK` (metadata, not shown by a viewer). A decision without it was made with `spec_block_v1`. A run
+  records the block in `summary.json` `meta.ai.spec_block`.
+- **Earlier runs:** their decisions and hashes are unchanged. `spec_block_v1` can still be run
+  (`ai.AIReasoner(provider, "spec_block_v1")`), byte for byte as before.
