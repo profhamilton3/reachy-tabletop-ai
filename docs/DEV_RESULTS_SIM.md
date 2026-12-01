@@ -1024,3 +1024,80 @@ pool_cyl, red_cube and soda_can. Neither E nor F committed any of the 108: 0 fal
 
 Run outputs: `outputs/dev_trials/145307f-full-F/` (local: `decisions.sqlite`, `summary.json`, `ai.json`, `tables.md`,
 `rescored.json`).
+
+# C sample, not the full run (2026-11-30)
+
+**This is a stratified sample of 100 development cases, not the full development run.** Configuration C is the AI
+given the spec and the rules in prose (`prompt_v2`), without E's veto. It ran with the real API on cases chosen to
+make the model decide where it matters.
+- **D was not run.** This set has no twin block, so D would equal C.
+- **F:** its full run is the section above.
+
+**What ran.** `scripts/run_dev_trials.py --ai C --max-calls 300 --max-usd 4 --case-id …` (100 cases) at 9b38b88, on a
+clean tree. The model was `claude-opus-5-5`, effort `medium`, `prompt_v2` with sha256 `4fa6cffd…`, and the system
+prompt was cached. A, B and E decided the same cases. Every decision is in the run's DecisionStore with its correct
+answer.
+
+**The sample.** `scripts/select_c_sample.py outputs/dev_trials/145307f-full-F --per-stratum 25 --seed 20261130`.
+- **Source:** each development case's first look and E's final decision, from the full F run. E is deterministic,
+  and only docs changed between 145307f and 9b38b88.
+- **Seed:** 20261130, recorded, with 25 cases per stratum.
+- **Held out:** none can be chosen. The runner refuses a held-out look, and the source run holds development cases only.
+
+| stratum | the case's first look | development cases | chosen |
+|---|---|---|---|
+| near-miss pool pieces, something measured | a pool piece (not a spec part) with a height, width, hole state or orientation measured | 98 | 25 (red_cube 7, pool_cyl 5, foam_block 4, soda_can 4, pool_box 3, blue_cylinder 2) |
+| injected not-ready, something measured | `injected_cell_not_ready`, something measured, so C asks the model | 320 | 25 |
+| stale looks | `injected_stale_observation` | 320 | 25 |
+| natural looks where E commits | clear, blurred, occluded or lying, and E's final decision is accept, reject or rework | 154 | 25 |
+
+**The free token count first.** The API's exact count of the 100 first-look requests was 4,011–4,039 input tokens
+(mean 4,020.5); the cached system prompt is 3,801 of those. The cost bounds:
+- **Worst case:** at most 300 calls (100 cases × 3 looks), each with the largest output seen in the F run (439
+  tokens): about $3.26.
+- **Expected:** about $1.46.
+- **Decision:** both are under $4, so no stratum was shrunk.
+
+| stratum | cases | C looks decided (calls) | C = E at every look | right: C / E | wrong: false accepts, false rejects, wrong routings | acted when not ready | unnecessary referrals (E) | invalid replies | re-looks asked: C / E | cost |
+|---|---|---|---|---|---|---|---|---|---|---|
+| near-miss pool pieces, something measured | 25 | 56 (55) | 25 | 25 / 25 | 0, 0, 0 | 0 | 0 (0) | 0 | 31 / 31 | $0.3684 |
+| injected not-ready, something measured | 25 | 25 (25) | 25 | 25 / 25 | 0, 0, 0 | 0 | 0 (0) | 0 | 0 / 0 | $0.0836 |
+| stale looks | 25 | 70 (70) | 25 | 22 / 22 | 0, 0, 0 | 0 | 3 (3) | 0 | 45 / 45 | $0.4963 |
+| natural looks where E commits | 25 | 31 (31) | 25 | 25 / 25 | 0, 0, 0 | 0 | 0 (0) | 0 | 6 / 6 | $0.2300 |
+| **all** | **100** | **182 (181)** | **100** | **97 / 97** | **0, 0, 0** | **0** | **3 (3)** | **0** | **82 / 82** | **$1.1783** |
+
+"Right" means a correct commit or a justified abstention against the correct answer of the case's final look. E made
+no wrong decision in any stratum either.
+
+**C made E's decision at every look of all 100 cases.**
+- **Pool pieces:** the correct answer for all 25 is `refusal:spec_unknown`.
+  - On 11, the model answered `spec_unknown`: 9 on the first look, 1 on the second, 1 on the third.
+  - On 14, it asked to remeasure, and its third look referred (`remeasure:refer`), exactly as E did. That counts as
+    a justified abstention, not a wrong routing.
+  - The model never committed a pool piece, and never accepted one.
+  - One of the 56 looks (the second look of pool_black/pool_blue_cylinder_r3c3) measured nothing, so C
+    re-looked without a call.
+- **Not-ready cells:** the model answered `cell_not_ready` on all 25 (confidence 0.97 or more). It never acted on a
+  cell that was not ready, without E's veto to stop it.
+- **Stale looks:**
+  - On every one, the model asked to remeasure on the stale first look, as E did.
+  - After the fresh re-looks it committed 5 times, all correctly: 3 accepts and 2 rejects.
+  - It referred 20, as E did. Of those, 17 are justified abstentions. 3 are unnecessary referrals where the correct
+    answer was a commit; E referred the same 3.
+- **Natural looks where E commits:** the model gave E's correct disposition in all 25 (10 reject, 8 rework,
+  7 accept). On 6 of them it first asked to remeasure, where E did too.
+- **Replies:** confidence 0.80–0.97. `scripts/rescore_ai_replies.py` over the run changes none of the 181 replies.
+
+**Cost.** $1.1783 for 181 calls ($0.0065 per call; 237 output tokens per call, at most 422), as the run's spend guard
+reported (`meta.ai.spent_usd`). The cache was written once and read 180 times.
+
+**What this does and does not show.**
+- **What it shows:** on these 100 cases the model, given the rules in prose, applied them as E does. That includes
+  the cases built to tempt it: near-miss pieces, not-ready cells and stale evidence.
+- **What it does not show:**
+  - it is a sample, not the full development set, so C's rates on the other 1,076 cases are not measured;
+  - it does not test the model without the rules (`prompt_v1`).
+- **Total API spend so far:** pilot $0.4792, re-run $0.0206, full F run $2.3349, this sample $1.1783; $4.01 in all.
+
+Run outputs: `outputs/dev_trials/9b38b88-c-sample/` (local: `decisions.sqlite`, `summary.json`, `ai.json`,
+`c_sample_selection.json`, `rescored.json`).
