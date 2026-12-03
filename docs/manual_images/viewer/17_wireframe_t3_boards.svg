@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="440" viewBox="0 0 980 440" font-family="ui-monospace, Menlo, Consolas, monospace">
+<rect width="980" height="440" fill="#1a1a2e"/>
+<rect x="0" y="0" width="980" height="30" fill="#ffb74d"/>
+<text x="12" y="20" font-size="14" font-weight="700" fill="#1a1a2e">WIREFRAME — not a capture · T3-Analysis boards after Analyze board (needs a live head move to board_view)</text>
+<text x="40" y="62" font-size="12" fill="#9aa6c1">1  Reachy's view</text>
+<rect x="40" y="72" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="46" y="86" font-size="10" fill="#7d8aa8">r1c1</text>
+<text x="84" y="130" font-size="38" fill="#64b5f6" text-anchor="middle">X</text>
+<rect x="132" y="72" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="138" y="86" font-size="10" fill="#7d8aa8">r1c2</text>
+<text x="176" y="130" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<rect x="224" y="72" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="230" y="86" font-size="10" fill="#7d8aa8">r1c3</text>
+<text x="268" y="130" font-size="38" fill="#ffb74d" text-anchor="middle">O</text>
+<rect x="40" y="164" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="46" y="178" font-size="10" fill="#7d8aa8">r2c1</text>
+<text x="84" y="222" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<rect x="132" y="164" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="138" y="178" font-size="10" fill="#7d8aa8">r2c2</text>
+<text x="176" y="222" font-size="38" fill="#64b5f6" text-anchor="middle">X</text>
+<rect x="224" y="164" width="88" height="88" rx="5" fill="#101d32" stroke="#fff176" stroke-dasharray="5 4"/>
+<text x="230" y="178" font-size="10" fill="#7d8aa8">r2c3</text>
+<text x="268" y="222" font-size="38" fill="#fff176" text-anchor="middle">?</text>
+<text x="294" y="244" font-size="20" fill="#fff176" opacity=".4">O</text>
+<rect x="40" y="256" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="46" y="270" font-size="10" fill="#7d8aa8">r3c1</text>
+<text x="84" y="314" font-size="38" fill="#ffb74d" text-anchor="middle">O</text>
+<rect x="132" y="256" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="138" y="270" font-size="10" fill="#7d8aa8">r3c2</text>
+<text x="176" y="314" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<rect x="224" y="256" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="230" y="270" font-size="10" fill="#7d8aa8">r3c3</text>
+<text x="268" y="314" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<text x="380" y="62" font-size="12" fill="#9aa6c1">2  The player's view</text>
+<rect x="380" y="72" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="386" y="86" font-size="10" fill="#7d8aa8">r1c1</text>
+<text x="424" y="130" font-size="38" fill="#64b5f6" text-anchor="middle">X</text>
+<rect x="472" y="72" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="478" y="86" font-size="10" fill="#7d8aa8">r1c2</text>
+<text x="516" y="130" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<rect x="564" y="72" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="570" y="86" font-size="10" fill="#7d8aa8">r1c3</text>
+<text x="608" y="130" font-size="38" fill="#ffb74d" text-anchor="middle">O</text>
+<rect x="380" y="164" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="386" y="178" font-size="10" fill="#7d8aa8">r2c1</text>
+<text x="424" y="222" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<rect x="472" y="164" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="478" y="178" font-size="10" fill="#7d8aa8">r2c2</text>
+<text x="516" y="222" font-size="38" fill="#64b5f6" text-anchor="middle">X</text>
+<rect x="564" y="164" width="88" height="88" rx="5" fill="#101d32" stroke="#fff176" stroke-dasharray="5 4"/>
+<text x="570" y="178" font-size="10" fill="#7d8aa8">r2c3</text>
+<text x="608" y="222" font-size="38" fill="#fff176" text-anchor="middle">?</text>
+<text x="634" y="244" font-size="20" fill="#fff176" opacity=".4">O</text>
+<rect x="380" y="256" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="386" y="270" font-size="10" fill="#7d8aa8">r3c1</text>
+<text x="424" y="314" font-size="38" fill="#ffb74d" text-anchor="middle">O</text>
+<rect x="472" y="256" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="478" y="270" font-size="10" fill="#7d8aa8">r3c2</text>
+<text x="516" y="314" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<rect x="564" y="256" width="88" height="88" rx="5" fill="#101d32" stroke="#2b3a63"/>
+<text x="570" y="270" font-size="10" fill="#7d8aa8">r3c3</text>
+<text x="608" y="314" font-size="38" fill="#4a5675" text-anchor="middle">·</text>
+<circle cx="540" cy="244" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="540" y="248.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+<rect x="40" y="360" width="150" height="30" rx="5" fill="#0f3460" stroke="#43638a"/>
+<text x="50" y="378" font-size="12" fill="#e0e0e0">Accept suggestions</text>
+<circle cx="34" cy="364" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="34" y="368.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+<rect x="210" y="360" width="230" height="30" rx="5" fill="#0f3460" stroke="#43638a"/>
+<text x="220" y="378" font-size="12" fill="#7d8aa8">Confirm board (disabled)</text>
+<circle cx="204" cy="364" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="204" y="368.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+<rect x="700" y="72" width="260" height="150" rx="5" fill="#1a1a2e" stroke="#43638a" stroke-dasharray="5 4"/>
+<text x="710" y="90" font-size="12" fill="#9aa6c1">3  a &#x27;?&#x27; square: the faint letter</text>
+<text x="710" y="107" font-size="12" fill="#9aa6c1">   is a suggestion, not an answer</text>
+<text x="710" y="124" font-size="12" fill="#9aa6c1">4  fills every &#x27;?&#x27; from the</text>
+<text x="710" y="141" font-size="12" fill="#9aa6c1">   suggestions</text>
+<text x="710" y="158" font-size="12" fill="#9aa6c1">5  enabled only when no &#x27;?&#x27; is</text>
+<text x="710" y="175" font-size="12" fill="#9aa6c1">   left</text>
+<rect x="40" y="402" width="640" height="28" rx="5" fill="#16213e" stroke="#2b3a63"/>
+<text x="50" y="420" font-size="12" fill="#9aa6c1">Click a square to cycle X, O, empty, other (#).   ✎ marks a square you changed.</text>
+</svg>

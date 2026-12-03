@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="340" viewBox="0 0 980 340" font-family="ui-monospace, Menlo, Consolas, monospace">
+<rect width="980" height="340" fill="#1a1a2e"/>
+<rect x="0" y="0" width="980" height="30" fill="#ffb74d"/>
+<text x="12" y="20" font-size="14" font-weight="700" fill="#1a1a2e">WIREFRAME — not a capture · Robot mode: the header, and a Sound check run whose health check failed</text>
+<rect x="20" y="46" width="940" height="46" rx="5" fill="#16213e" stroke="#2b3a63"/>
+<text x="30" y="64" font-size="12" fill="#e0e0e0">Reachy 1.2 — Stereo View                                            [ROBOT] [READ ONLY] [RECORDING OFF]</text>
+<circle cx="836" cy="52" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="836" y="56.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<rect x="20" y="104" width="460" height="150" rx="5" fill="#16213e" stroke="#2b3a63"/>
+<text x="30" y="122" font-size="12" fill="#e0e0e0">LEFT CAMERA                                  Live</text>
+<text x="30" y="139" font-size="12" fill="#e0e0e0">(the robot&#x27;s left eye, from the SDK)</text>
+<text x="30" y="156" font-size="12" fill="#e0e0e0"></text>
+<text x="30" y="173" font-size="12" fill="#e0e0e0">640 × 480 · 15 fps · observed age 61 ms</text>
+<rect x="500" y="104" width="460" height="150" rx="5" fill="#16213e" stroke="#2b3a63"/>
+<text x="510" y="122" font-size="12" fill="#e0e0e0">RIGHT CAMERA                                 Live</text>
+<text x="510" y="139" font-size="12" fill="#e0e0e0">(the robot&#x27;s right eye)</text>
+<text x="510" y="156" font-size="12" fill="#e0e0e0"></text>
+<text x="510" y="173" font-size="12" fill="#e0e0e0">640 × 480 · 15 fps · observed age 58 ms</text>
+<rect x="20" y="266" width="940" height="56" rx="5" fill="#16213e" stroke="#ffb74d"/>
+<text x="30" y="284" font-size="12" fill="#ffb74d">Sound check v1 · Reachy&#x27;s speaker and microphones … · zoom commands: live · head motion: live · gripper motion: live</text>
+<text x="30" y="301" font-size="12" fill="#ffb74d"> · health check FAILED (recorded, not refused): clock_offset</text>
+<circle cx="14" cy="270" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="14" y="274.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+</svg>

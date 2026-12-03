@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="330" viewBox="0 0 980 330" font-family="ui-monospace, Menlo, Consolas, monospace">
+<rect width="980" height="330" fill="#1a1a2e"/>
+<rect x="0" y="0" width="980" height="30" fill="#ffb74d"/>
+<text x="12" y="20" font-size="14" font-weight="700" fill="#1a1a2e">WIREFRAME — not a capture · The referral when the API refuses a call (HTTP 400, for example with the credit exhausted)</text>
+<rect x="20" y="46" width="940" height="220" rx="5" fill="#3a1d1d" stroke="#ef5350"/>
+<text x="52" y="72" font-size="12" fill="#e0e0e0">REFUSAL: reasoner_invalid → none</text>
+<circle cx="32" cy="68" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="72.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<text x="52" y="96" font-size="12" fill="#e0e0e0">Decision 43 · configuration C · case doc-ai-2 (development) · re-observations before: 0 · input perceived</text>
+<circle cx="32" cy="92" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="96.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+<text x="52" y="120" font-size="12" fill="#e0e0e0">Cell ready: yes</text>
+<circle cx="32" cy="116" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="120.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+<text x="52" y="144" font-size="12" fill="#e0e0e0">AI: The AI reasoner gave no reply (BadRequestError 400). Refer.</text>
+<circle cx="32" cy="140" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="144.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+<text x="52" y="168" font-size="12" fill="#e0e0e0">Policy: spec_v2 … · rules_v3 … · prompt_v2 … · split_v0 …</text>
+<circle cx="32" cy="164" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="168.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+<text x="52" y="192" font-size="12" fill="#e0e0e0">Model: claude-opus-5-5 · confidence none</text>
+<circle cx="32" cy="188" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="192.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+<text x="52" y="216" font-size="12" fill="#e0e0e0">Code: &lt;12 hex&gt;   A decision is a proposal. Nothing here moves the robot; a person carries it out.</text>
+<circle cx="32" cy="212" r="11" fill="#e53935" stroke="#fff" stroke-width="2"/>
+<text x="32" y="216.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+<rect x="20" y="276" width="940" height="40" rx="5" fill="#1a1a2e" stroke="#43638a" stroke-dasharray="5 4"/>
+<text x="30" y="294" font-size="12" fill="#ffb74d">Recorded (counts toward the 3-call cap), not retried, no disposition guessed. A person measures the part.</text>
+</svg>
