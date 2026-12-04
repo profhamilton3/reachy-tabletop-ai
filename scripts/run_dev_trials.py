@@ -602,8 +602,8 @@ class SimLookRenderer:
     """Renders a look plan with the simulator's own world (scripts/sim_render_part_cases.py, run with the SIM's Python:
     the one with MuJoCo). Offline: no server and no motion; the plan is checked by the render script before any frame."""
 
-    def __init__(self, sim_repo: Path, sim_python: str, arm_parked: bool):
-        self.sim_repo, self.sim_python, self.arm_parked = sim_repo, sim_python, arm_parked
+    def __init__(self, sim_repo: Path, sim_python: str, arm_condition: str):
+        self.sim_repo, self.sim_python, self.arm_condition = sim_repo, sim_python, arm_condition
         self.script = Path(__file__).resolve().parent / "sim_render_part_cases.py"
 
     def _run(self, *args) -> str:
@@ -624,7 +624,7 @@ class SimLookRenderer:
         plan_file = out / f"plan-{variant}.json"
         plan_file.write_text(json.dumps(plan, indent=1) + "\n")
         self._run("--out", str(target), "--variants", variant, "--look-plan", str(plan_file), "--segmentation",
-                  *(["--arm-parked"] if self.arm_parked else []))
+                  *({"parked_d5": ["--arm-parked"], "parked_d5_v1": ["--arm-parked-v1"]}.get(self.arm_condition, [])))
         return target
 
 
@@ -645,7 +645,9 @@ class ActiveLooks:
         """{id(entry): (pose label, folder, blur, served)} for the re-look `index` of each waiting entry."""
         wanted, jobs = {}, {}
         for entry in waiting:
-            look, decision = entry.looks[-1], entry.decisions["E"][-1]
+            look = entry.looks[-1]
+            # the shared look chain follows the first configuration still asking for a look (E; else an AI one)
+            decision = next(d[-1] for k, d in entry.decisions.items() if d[-1].remeasure_route == "reobserve")
             rule_id = decision.reasons[0].rule_id
             previous = entry.looks[-1].served and looks_mod.Look(
                 entry.looks[-1].served["action"], entry.looks[-1].served["row"], entry.looks[-1].served["variant"],
@@ -718,7 +720,9 @@ def skip_entries(entries: list[Entry]) -> tuple[list[Entry], dict]:
     cases' final decisions)."""
     out, cut = [], {}
     for entry in entries:
-        stop = next((i for i, look in enumerate(entry.looks) if look.served and look.served["action"] == "none"), None)
+        asked = entry.decisions["E"]   # a look E did not ask for (an AI configuration's) is not E's to skip
+        stop = next((i for i, look in enumerate(entry.looks) if look.served and look.served["action"] == "none"
+                     and i <= len(asked) and asked[i - 1].remeasure_route == "reobserve"), None)
         if stop is None:
             out.append(entry)
             continue
@@ -1345,6 +1349,8 @@ def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
     ap.add_argument("--look-renders", type=Path, help="with --relooks active: where the active looks are rendered")
     ap.add_argument("--sim-repo", type=Path, help="with --relooks active: the simulator checkout (pinned commit)")
     ap.add_argument("--sim-python", default="python3", help="with --relooks active: the Python that has MuJoCo")
+    ap.add_argument("--arm-parked-v1", action="store_true", help="with --relooks active: the second D5 condition "
+                    "(F1, d5_parked_v1)")
     ap.add_argument("--arm-parked", action="store_true", help="with --relooks active: the D5 condition (the first "
                     "looks and every re-look rendered with the right arm parked over the board)")
     ap.add_argument("--out", type=Path, help="default outputs/dev_trials/<short sha>-<UTC time>")
@@ -1377,8 +1383,8 @@ def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
 
     active_mode = args.relooks == "active"
     if active_mode:
-        if configurations:
-            raise SystemExit("--relooks active: the AI configurations (--ai) are not part of this slice; E decides")
+        if set(configurations) - {"F"}:
+            raise SystemExit("--relooks active: only F may run as an AI configuration (S5, D8); E decides the rest")
         if args.passive_relooks is None:
             raise SystemExit("--relooks active needs --passive-relooks: the passive ladder's renders (the look taken "
                              "where the table says none, D3, and the E-passive arm of the comparison)")
@@ -1387,9 +1393,12 @@ def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
         if args.look_renders is None:
             raise SystemExit("--relooks active needs --look-renders: where the looks are rendered")
         relooks_root = args.passive_relooks
+        if args.arm_parked and args.arm_parked_v1:
+            raise SystemExit("--arm-parked and --arm-parked-v1 are two conditions: give one")
     else:
-        if args.arm_parked or args.passive_relooks or args.look_renders or args.sim_repo:
-            raise SystemExit("--arm-parked, --passive-relooks, --look-renders and --sim-repo are for --relooks active")
+        if args.arm_parked or args.arm_parked_v1 or args.passive_relooks or args.look_renders or args.sim_repo:
+            raise SystemExit("--arm-parked, --arm-parked-v1, --passive-relooks, --look-renders and --sim-repo "
+                             "are for --relooks active")
         relooks_root = Path(args.relooks) if args.relooks else None
     policy = disposition.load_policy()  # rules_v3, spec_v2, split_v0: the defaults
     code_sha = git("rev-parse", "HEAD")
@@ -1403,7 +1412,7 @@ def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
 
     renders = Renders(args.cases, relooks_root, args.workers)
     if active_mode:
-        renders.arm_condition = "parked_d5" if args.arm_parked else "rest"
+        renders.arm_condition = ("parked_d5_v1" if args.arm_parked_v1 else "parked_d5" if args.arm_parked else "rest")
     keys = renders.first_looks(args.only, blurred=not args.no_blur)
     if active_mode:
         for folder, _ in keys:
@@ -1451,12 +1460,12 @@ def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
                                                            prompts, args.max_calls)
             keep = None if args.sample is None and not args.case_ids else set(chosen)
             if active_mode:
-                renderer = renderer or SimLookRenderer(args.sim_repo, args.sim_python, args.arm_parked)
+                renderer = renderer or SimLookRenderer(args.sim_repo, args.sim_python, renders.arm_condition)
                 looks_table = looks_mod.load_looks()
                 server = ActiveLooks(renders, looks_table, renderer, renderer.poses(), renders.arm_condition,
                                      args.look_renders)
                 passive = trials(renders, keys, policy, code_sha, keep=keep, kept_configurations=ACTIVE_CONFIGURATIONS)
-                entries = trials(renders, keys, policy, code_sha, keep=keep, active=server,
+                entries = trials(renders, keys, policy, code_sha, keep=keep, active=server, ai_run=ai_run,
                                  kept_configurations=ACTIVE_CONFIGURATIONS)
                 annotate(passive)
                 annotate(entries)

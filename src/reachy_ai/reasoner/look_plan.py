@@ -26,7 +26,7 @@ from typing import Optional
 VERSION = "look_plan_v0"
 ACTIONS = ("fresh", "close", "reframe")
 ZOOMS = ("OUT", "IN")
-ARM_CONDITIONS = ("rest", "parked_d5")
+ARM_CONDITIONS = ("rest", "parked_d5", "parked_d5_v1")
 NECK_JOINTS = ("neck_roll", "neck_pitch", "neck_yaw")
 
 #: The neck's MJCF travel in degrees (reachy-1-2-sim native_mujoco/joint_map.py, JOINT_TABLE, in radians:
@@ -53,6 +53,20 @@ PARKED_ARM = {
                    "r_forearm_yaw": -2.03, "r_wrist_pitch": -4.63, "r_wrist_roll": 30.46},
     "gripper_deg": None,        # not commanded: the arm's own start value, read back
 }
+
+#: Owner decision F1 (2026-12-04, S5, #132): a second D5 condition, fixed before any set render. It is the 50 % blend
+#: of PICK_SAFE to TRANSPORT that #138 tried, chosen to exercise `reframe` (K4b), because d5_parked_v0 never loses
+#: the board. Joint by joint from arm_routes.json, to 0.01 deg. Condition name: "parked_d5_v1".
+PARKED_ARM_V1 = {
+    "name": "d5_parked_v1", "condition": "parked_d5_v1",
+    "decision": "F1 (owner, 2026-12-04): the second D5 arm condition, the 50 % blend of PICK_SAFE to TRANSPORT, "
+                "chosen to exercise reframe (K4b); development cases only, fixed before any set render.",
+    "joints_deg": {"r_shoulder_pitch": 8.88, "r_shoulder_roll": -0.61, "r_arm_yaw": 4.43, "r_elbow_pitch": -107.71,
+                   "r_forearm_yaw": -1.27, "r_wrist_pitch": 4.0, "r_wrist_roll": 31.77},
+    "gripper_deg": None,
+}
+#: arm condition -> the parked pose (rest has none)
+PARKED_ARMS = {"parked_d5": PARKED_ARM, "parked_d5_v1": PARKED_ARM_V1}
 
 _LOOK_REQUIRED = ("id", "case", "action", "neck", "zooms")
 _LOOK_OPTIONAL = ("row", "rule_id", "previous")
