@@ -47,6 +47,7 @@ from reachy_ai.perception import focus as focus_mod
 from reachy_ai.perception import measurement_calibration as mcal
 from reachy_ai.perception import part_colour, part_hole
 from reachy_ai.perception import part_geometry as pg
+from reachy_ai.perception import robot_body
 from reachy_ai.reasoner import contract as c
 
 #: v2 (2026-11-28, #84): the robust solid fit (part_geometry.fit_solid: full-precision silhouettes, a height scan
@@ -103,6 +104,7 @@ class Shot:
     source: str
     sim_lens: str | None
     folder: str
+    arm: object = None        # robot_body.ArmPose from the pair's arm_context, or None (never guessed)
 
 
 @dataclass(frozen=True)
@@ -163,7 +165,8 @@ def load_run(source, name: str | None = None) -> Run:
             shots.append(Shot(entry.get("zoom_level"), requested, images, _neck(entry),
                               entry.get("observation_skew_ms"), stamps, zoom.get("warning"),
                               capture.get("source") or profile.get("source") or "robot",
-                              (capture.get("sim_lens") or profile.get("lens")), folder))
+                              (capture.get("sim_lens") or profile.get("lens")), folder,
+                              robot_body.arm_pose_from_meta(meta)))
     if not shots:
         raise PartRefused(f"{name} has no capture at zoom OUT or IN")
     return Run(name, hashlib.sha256(data).hexdigest(), capture, tuple(shots))
@@ -527,6 +530,21 @@ def _fit_record(fit) -> dict:
             "params": {k: round(math.degrees(v) if k == "yaw" else v * 1000, 2) for k, v in fit.params.items()}}
 
 
+def robot_body_state(primary) -> dict:
+    """Is the robot's own arm in the picture against the part? (S1b) Read from the arm joint angles recorded with
+    the measured captures and each eye's board pose; "unknown" when nothing was measured or no joints were recorded."""
+    if primary is None:
+        return {"state": "unknown", "reason": "no part outline was measured"}
+    pose = next((shot.arm for shot, _ in primary.per_shot if shot.arm is not None), None)
+    poses, masks = {}, {}
+    for _, eyes in primary.per_shot:
+        for eye, view in eyes.items():
+            mask = view.silhouette.mask.astype(bool)
+            masks[eye] = mask if eye not in masks else masks[eye] | mask
+            poses[eye] = view.pose
+    return robot_body.assess(pose, poses, masks)
+
+
 def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: str | None = None,
             measurement_calibration: bool = True, calibration_file=None) -> PartResult:
     """The observation of one part presentation. `part` and `reference` are bundle paths, bytes or `Run`s;
@@ -656,6 +674,16 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
         raise_flag("feature_not_visible", "orientation_not_upright",
                    f"orientation is {orientation}: the face a hole would be in is not known to be on top",
                    orientation=orientation)
+    robot = robot_body_state(primary)
+    details["robot_body"] = robot
+    if robot["state"] == "robot_body":
+        overlap = {eye: entry["overlap_px"] for eye, entry in robot["eyes"].items()}
+        text = "the robot's own arm is in the picture against the part (" + ", ".join(
+            f"{eye} eye {n} px" for eye, n in overlap.items()) + ")"
+        if reasons["occluded"]:
+            raise_flag("occluded", "robot_body", text, overlap_px=overlap)
+        if any(entry["code"] == "top_face_out_of_picture" for entry in causes["feature_not_visible"]):
+            raise_flag("feature_not_visible", "robot_body", text, overlap_px=overlap)
     used = list(part.shots)  # every measured capture, whatever zoom it read back
     for text in stale_reasons(used):
         raise_flag("stale", "stale_frames", text)

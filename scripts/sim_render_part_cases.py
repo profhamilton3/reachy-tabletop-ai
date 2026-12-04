@@ -34,9 +34,25 @@ Options added for the #80 re-look and near-miss trials (owner, 2026-11-28):
                      with the same lens distortion as the pictures): its pixel count, whether it touches the edge of
                      the picture, and, for an occluded case, its pixel count before the occluder was put in front.
                      The pictures are unchanged: segmentation is rendered after the colour image.
+
+Active vision, slice 1 (sim #271; tabletop #130, S3):
+  --look-plan FILE   render the looks of a look plan (reachy_ai.reasoner.look_plan): per look an explicit neck pose and
+                     zoom list, for the named development case, into <out>/<variant>/<case>@<look id>/, with an
+                     empty-board reference per pose and arm condition in <out>/<variant>/_empty@<pose key>/, and the
+                     provenance of every look in its case.json ("look") and in <out>/looks.json. The plan is checked
+                     BEFORE anything is rendered: pose margin (#273: pitch at most 64.0, every joint 0.7 deg inside its
+                     stop), held-out combinations, unknown cases.
+  --arm-parked       D5 (owner, 2026-12-03): park the right arm over the board (look_plan.PARKED_ARM) before every
+                     frame and every empty-board reference; its joint angles as read back go in each case.json
+                     ("arm_deg") for the analyser's robot_body cause. Development cases only, like all of this script.
+  --record-arm       record the arm's joint angles (the arm at rest) in case.json as well.
+  --robot-segmentation  also write seg_<zoom>_<eye>.png per look: 0 background, 1 the part, 2 the right arm, 3 the
+                     rest of the robot (the sim's robot-geometry truth for S1b).
+  --print-poses      print the proposed close and reframe pose for each of the nine cells, from the sim's gaze, and exit.
 """
 import argparse
 import base64
+import datetime
 import importlib.util
 import json
 import math
@@ -64,6 +80,27 @@ FAMILY_NAMES = {"11": "yellow", "12": "orange", "21": "blue", "22": "green"}  # 
 HEIGHT_CLASS_BOUNDARY_M = 0.0476            # spec_v2 height_class_boundary_mm
 EDGE_PX = 2                                 # a part pixel this close to the picture's edge: cut off
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+AIM_ABOVE_CELL_M = 0.035                    # a look aims this far above a cell's top (design note, section 2)
+REFRAME_YAW_DEG = 8.0                       # a reframe look: the close pose turned this way, away from the right arm
+ROBOT_ARM_ROOT = "r_shoulder"               # the right arm's bodies are this body and its descendants
+
+
+def look_plan_module():
+    """This project's reachy_ai/reasoner/look_plan.py, by path (the sim's reachy_ai package is first on sys.path)."""
+    spec = importlib.util.spec_from_file_location("tabletop_look_plan", ROOT / "src" / "reachy_ai" / "reasoner" /
+                                                  "look_plan.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["tabletop_look_plan"] = module     # dataclasses look the module up by name
+    spec.loader.exec_module(module)
+    return module
+
+
+def sim_info(repo: pathlib.Path, mujoco_version: str) -> dict:
+    import subprocess
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.strip()
+    return {"commit": git("rev-parse", "--short=7", "HEAD") or None,
+            "dirty": bool(git("status", "--porcelain", "--untracked-files=no")), "mujoco": mujoco_version}
 
 
 def head_presets() -> dict:
@@ -145,6 +182,25 @@ def cases(variant: str) -> list:
     return out
 
 
+def proposed_poses(lp) -> dict:
+    """The close pose (aim 35 mm above each cell's top, pitch bias and clamp from the pinned sim's gaze) and the
+    reframe pose (the close pose with a yaw offset of REFRAME_YAW_DEG, away from the robot's right arm) per cell,
+    each checked against the #273 margin. Needs the sim's src on sys.path."""
+    from reachy_ai.motion import gaze
+    table = {}
+    for r in (1, 2, 3):
+        for col in (1, 2, 3):
+            cell = f"r{r}c{col}"
+            target = (0.2794 + 0.1524 * (r - 1), 0.1524 - 0.1524 * (col - 1), 0.7405 + AIM_ABOVE_CELL_M)
+            pitch, yaw = gaze.neck_angles_for(target, clamp=True)
+            close = {"neck_roll": 0.0, "neck_pitch": round(pitch, 1), "neck_yaw": round(yaw, 1)}
+            reframe = {**close, "neck_yaw": round(yaw + REFRAME_YAW_DEG, 1)}
+            for pose in (close, reframe):
+                lp.check_pose(pose)
+            table[cell] = {"close": close, "reframe": reframe}
+    return table
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--sim-repo", type=pathlib.Path, required=True)
@@ -158,11 +214,35 @@ def main(argv=None) -> int:
     ap.add_argument("--sets", nargs="*", help="render only these sets (upright, yaw, lying, tilted, occluded, pool); "
                                               "the others are not placed at all, so the order of the rest is the "
                                               "#84 grading set's when tilted is left out")
+    ap.add_argument("--look-plan", type=pathlib.Path, help="render the looks of this look plan (JSON)")
+    ap.add_argument("--arm-parked", action="store_true", help="D5: the right arm parked over the board")
+    ap.add_argument("--record-arm", action="store_true", help="record the arm's joint angles in case.json")
+    ap.add_argument("--robot-segmentation", action="store_true",
+                    help="write per-look label images: part, right arm, rest of the robot")
+    ap.add_argument("--print-poses", action="store_true", help="print the proposed close and reframe poses and exit")
     args = ap.parse_args(argv)
+    lp = look_plan_module()
+    lp_arm_names = (*lp.PARKED_ARM["joints_deg"], "r_gripper")
+    plan = None
+    if args.look_plan is not None:
+        known = {name for v in ("family", "black", *[f"random{x}" for x in args.random_seeds]) for name, *_ in cases(v)}
+        if args.pool:
+            known |= {name for name, *_ in pool_cases()}
+        try:
+            plan = lp.load_plan(args.look_plan, known)
+        except lp.LookPlanError as exc:
+            ap.error(f"look plan refused: {exc}")
+        if args.arm_parked and plan.arm != "parked_d5":
+            ap.error("--arm-parked and a plan whose arm is not parked_d5 disagree: set the plan's arm")
+    arm_condition = "parked_d5" if (args.arm_parked or (plan and plan.arm == "parked_d5")) else "rest"
     presets = head_presets()
     if args.head_pose not in presets:
         ap.error(f"--head-pose must be one of {', '.join(sorted(presets))}")
     repo, out = args.sim_repo.resolve(), args.out.resolve()
+    if args.print_poses:
+        sys.path[:0] = [str(repo / "src")]
+        print(json.dumps(proposed_poses(lp), indent=1))
+        return 0
     sys.path[:0] = [str(repo / "native_mujoco"), str(repo / "src"), str(repo / "scripts")]
 
     import mujoco
@@ -197,6 +277,7 @@ def main(argv=None) -> int:
     if args.head_pose == "board_view":
         assert pose == {k: float(v) for k, v in gaze.BOARD_VIEW.items()}, (pose, gaze.BOARD_VIEW)
 
+    provenance_log = []
     for variant, scene_path in variants.items():
         doc = load_scene(scene_path)
         server = ReachyMujocoServer(str(repo / "native_mujoco" / "model" / "reachy_1_2.xml"), "127.0.0.1", 0,
@@ -213,12 +294,43 @@ def main(argv=None) -> int:
                 mujoco.mj_step(model, sim.data)
 
         neck = {e.sdk_name: e.mjcf_index for e in JOINT_TABLE if e.sdk_name.startswith("neck")}
-        for joint, deg in pose.items():
-            sim.controller.set_goal_position(neck[joint], math.radians(deg))
-        step(4.0)
-        reached = {j: round(math.degrees(float(sim.data.qpos[i])), 3) for j, i in neck.items()}
-        renderer = StereoRenderer(model, width=W, height=H, distorters=server._distorters,
-                                  enable_seg=args.segmentation)
+        arm_entries = {e.sdk_name: e for e in JOINT_TABLE if e.sdk_name in lp_arm_names}
+
+        def arm_readback():
+            return {n: round(e.mjcf_rad_to_sdk_deg(float(sim.data.qpos[e.mjcf_index])), 3)
+                    for n, e in arm_entries.items()}
+
+        arm_deg = None
+        if arm_condition == "parked_d5":
+            for joint, deg in lp.PARKED_ARM["joints_deg"].items():  # the sim's own arm, never a robot
+                sim.controller.set_compliant(arm_entries[joint].mjcf_index, False)
+                sim.controller.set_goal_position(arm_entries[joint].mjcf_index,
+                                                 arm_entries[joint].sdk_deg_to_mjcf_rad(deg))
+            step(6.0)
+            off = {j: round(arm_readback()[j] - d, 2) for j, d in lp.PARKED_ARM["joints_deg"].items()}
+            assert max(abs(v) for v in off.values()) < 1.5, f"the parked arm did not settle on its pose: {off}"
+        if arm_condition == "parked_d5" or plan is not None or args.record_arm:
+            arm_deg = arm_readback()
+
+        def go_neck(goal: dict) -> dict:
+            for joint, deg in goal.items():
+                sim.controller.set_goal_position(neck[joint], math.radians(deg))
+            step(4.0)
+            return {j: round(math.degrees(float(sim.data.qpos[i])), 3) for j, i in neck.items()}
+
+        current = {"neck": go_neck(pose), "head_pose": args.head_pose}
+        want_seg = args.segmentation or args.robot_segmentation
+        renderer = StereoRenderer(model, width=W, height=H, distorters=server._distorters, enable_seg=want_seg)
+        arm_bodies, other_robot = set(), set()
+        for i in range(model.nbody):
+            chain, j = [], i
+            while j != 0:
+                chain.append(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, j))
+                j = int(model.body_parentid[j])
+            if ROBOT_ARM_ROOT in chain:
+                arm_bodies.add(i)
+            elif "torso" in chain:
+                other_robot.add(i)
         materials = {o["id"]: o.get("material", {}).get("rgba") for o in doc["objects"]}
 
         def body_of(oid):
@@ -242,29 +354,39 @@ def main(argv=None) -> int:
         def set_zoom(zoom: str):
             renderer.set_zoom(fov_y_for_level(ZoomLevel(zoom.lower()), W, H, calibration.left_camera.fov_y_deg))
 
-        def shoot(folder: pathlib.Path, record: dict, body: int | None = None, alone: dict | None = None):
+        def shoot(folder: pathlib.Path, record: dict, body: int | None = None, alone: dict | None = None,
+                  zooms=ZOOMS):
             folder.mkdir(parents=True, exist_ok=True)
             seen = {}
-            for zoom in ZOOMS:
+            for zoom in zooms:
                 set_zoom(zoom)
                 frames = renderer.render_stereo(sim.copy_data())
                 for camera, frame in frames.items():
                     (folder / f"{zoom}_{camera.split('_')[0]}.jpg").write_bytes(frame.jpeg_bytes)
+                    if args.robot_segmentation:
+                        import cv2
+                        labels = np.frombuffer(base64.b64decode(frame.seg_b64), np.uint16).reshape(frame.height,
+                                                                                                   frame.width)
+                        image = np.zeros(labels.shape, np.uint8)
+                        image[np.isin(labels, list(other_robot))] = 3
+                        image[np.isin(labels, list(arm_bodies))] = 2
+                        if body is not None:
+                            image[labels == body] = 1
+                        cv2.imwrite(str(folder / f"seg_{zoom}_{camera.split('_')[0]}.png"), image)
                 if args.segmentation and body is not None:
                     seen[zoom] = seg_truth(frames, body)
                     for eye, entry in seen[zoom].items():
                         entry["part_px_alone"] = (alone or {}).get(zoom, {}).get(eye, {}).get("part_px",
                                                                                                entry["part_px"])
-            record.update(neck_deg=reached, head_pose=args.head_pose, mujoco=mujoco.__version__)
+            record.update(neck_deg=current["neck"], head_pose=current["head_pose"], mujoco=mujoco.__version__)
+            if arm_deg is not None:
+                record.update(arm_deg=arm_deg, arm_condition=arm_condition)
             if seen:
                 record["render_truth"] = {"edge_px": EDGE_PX, "by_zoom": seen}
             (folder / "case.json").write_text(json.dumps(record, indent=1) + "\n")
 
-        shoot(out / variant / "_empty", {"variant": variant, "set": "empty"})
-        done = 0
-        for name, group, design, placement in cases(variant):
-            if (args.only and args.only not in name) or (args.sets is not None and group not in args.sets):
-                continue
+        def do_case(name, group, design, placement, folder, zooms=ZOOMS, extra=None):
+            extra = extra or {}
             oid = placement.get("object_id", f"part{design}_a")
             sim.submit_place({"object_id": oid, "cell": placement["cell"], "yaw_deg": placement["yaw"]})
             sim.apply_pending()
@@ -307,13 +429,52 @@ def main(argv=None) -> int:
                       "placement": placement, "rgba": materials[oid], "truth": truth()}
             if design == "other":  # a pool piece: not a spec part (#80 near-miss set, development only)
                 record.update(piece=placement["piece"], spec_part=False, colour_name=pool_colours[variant][oid])
-            shoot(out / variant / name, record, body_of(oid), alone)
+            record.update(extra)
+            shoot(folder, record, body_of(oid), alone, zooms)
             for object_id in used:
                 sim.placer.stow(object_id)
             step(0.2)
-            done += 1
+
+        done = 0
+        if plan is None:
+            shoot(out / variant / "_empty", {"variant": variant, "set": "empty"})
+            for name, group, design, placement in cases(variant):
+                if (args.only and args.only not in name) or (args.sets is not None and group not in args.sets):
+                    continue
+                do_case(name, group, design, placement, out / variant / name)
+                done += 1
+        else:
+            by_name = {n: (g, d, pl) for n, g, d, pl in cases(variant)}
+            references = {}
+            for look in plan.looks:
+                key = lp.pose_key(look.neck, plan.arm)
+                references[key] = [z for z in ZOOMS if z in set(references.get(key, ())) | set(look.zooms)]
+            made = set()
+            for look in plan.looks:
+                if look.case not in by_name or (args.only and args.only not in look.case):
+                    continue
+                key = lp.pose_key(look.neck, plan.arm)
+                current["neck"], current["head_pose"] = go_neck(look.neck), "look_plan"
+                if key not in made:
+                    shoot(out / variant / f"_empty@{key}", {"variant": variant, "set": "empty", "pose_key": key},
+                          zooms=references[key])
+                    made.add(key)
+                group, design, placement = by_name[look.case]
+                record = lp.provenance(
+                    plan, look, sim=sim_info(repo, mujoco.__version__), reached=current["neck"], arm_deg=arm_deg,
+                    render_time_utc=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    scene_sha256=truth_export.file_sha256(pathlib.Path(scene_path)),
+                    sim_step=int(round(sim.data.time / dt)), sim_time_s=round(float(sim.data.time), 4),
+                    reference=key)
+                do_case(look.case, group, design, placement, out / variant / lp.look_dirname(look), look.zooms,
+                        {"look": record})
+                provenance_log.append({**record, "variant": variant})
+                done += 1
         renderer.close()
-        print(f"{variant}: {done} cases", flush=True)
+        print(f"{variant}: {done} {'looks' if plan is not None else 'cases'}", flush=True)
+    if plan is not None:
+        (out / "looks.json").write_text(json.dumps({"plan_sha256": plan.sha256, "plan_version": plan.version,
+                                                    "arm": plan.arm, "looks": provenance_log}, indent=1) + "\n")
     return 0
 
 

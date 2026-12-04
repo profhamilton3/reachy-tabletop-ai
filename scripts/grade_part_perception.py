@@ -41,15 +41,19 @@ HOLE_MM = 25.4
 
 
 def capture_meta(case: dict, zoom: str, number: int) -> dict:
-    """The pair metadata fields the viewer records that the analysers read."""
+    """The pair metadata fields the viewer records that the analysers read. A render that recorded the arm's joint
+    angles (sim_render_part_cases.py --arm-parked or --record-arm) gives the pair an `arm_context`, for robot_body."""
     neck = {name: {"present_deg": value} for name, value in case["neck_deg"].items()}
     stamp = 1000 * (ZOOMS.index(zoom) + 1) + number
-    return {"pair_id": f"{case.get('case', 'empty')}-{zoom}-{number}",
+    meta = {"pair_id": f"{case.get('case', 'empty')}-{zoom}-{number}",
             "camera_context": {"zoom": {"levels": {e: zoom for e in EYES}, "captured": zoom, "warning": None},
                                "analysis_profile": {"source": "sim", "lens": "distorted"},
                                "calibration_id": "sim-offline"},
             "head_context": {"joints": neck}, "observation_skew_ms": 0.0,
             "frames_received": {e: {"observed_time_ns": stamp} for e in EYES}}
+    if case.get("arm_deg"):
+        meta["arm_context"] = {"joints_deg": dict(case["arm_deg"]), "source": "sim read-back"}
+    return meta
 
 
 #: Offline bundles carry this `entered_utc`, so that a case's SHA-256 is the same on every build (the viewer stamps
