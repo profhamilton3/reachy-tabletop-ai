@@ -45,9 +45,8 @@ from reachy_ai.camera_zoom import EYES
 from reachy_ai.pair_bundle import BadBundle, read_bundle
 from reachy_ai.perception import focus as focus_mod
 from reachy_ai.perception import measurement_calibration as mcal
-from reachy_ai.perception import part_colour, part_hole
+from reachy_ai.perception import part_colour, part_hole, robot_body
 from reachy_ai.perception import part_geometry as pg
-from reachy_ai.perception import robot_body
 from reachy_ai.perception.stereo_depth import StereoGeometry
 from reachy_ai.reasoner import contract as c
 

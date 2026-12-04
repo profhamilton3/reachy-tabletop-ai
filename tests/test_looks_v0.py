@@ -153,7 +153,8 @@ def test_facts_come_from_the_analysers_details():
     details = {"measured_at": "OUT", "causes": {"occluded": [{"code": "frame_edge", "text": "x"}],
                                                  "depth_insufficient": [{"code": "out_only", "text": "y"}]}}
     given = lk.facts_from_details(details, orientation="upright", missing=("hole",))
-    assert given == facts(measured_at="OUT", missing=("hole",), occluded={"frame_edge"}, depth_insufficient={"out_only"})
+    assert given == facts(measured_at="OUT", missing=("hole",), occluded={"frame_edge"},
+                          depth_insufficient={"out_only"})
     assert not given.board_lost_under_arm
     under = lk.facts_from_details({**details, "board_arm": {"state": "board_lost_arm_covers"}}, orientation="upright")
     assert under.board_lost_under_arm

@@ -1,0 +1,87 @@
+{
+  "note": "Development numbers on simulator renders. Renders are not committed.",
+  "date": "2026-12-04",
+  "sim_commit": "c46f4e4",
+  "code_sha": {
+    "rest": "18ec86363b8e5bf8a738d0f721518cd6eccaf19c",
+    "v0": "18ec86363b8e5bf8a738d0f721518cd6eccaf19c",
+    "v1": "4f0a08cd6dc7f971bdb5d73529aa013ee4b813bb"
+  },
+  "looks_v0_sha256": "fcfc9941e595b45f44e011f75dc59a399bebe1050952aa545d8f39a19498667c",
+  "look_plan_sha256": "ec22558c33ed50650dbae84cf7a78b3c726b2106774d135ef6de68e73e10e789",
+  "rules": {
+    "version": "rules_v3",
+    "sha256": "30747bcace1625adbfa1a7df5dcbe3dd6debc7cf9d5069e149d2516567ddd11e"
+  },
+  "spec": {
+    "version": "spec_v2",
+    "sha256": "c9194398c3e7d7521b2dcddc2c2a431f44dcfdfed53ad1dbaf18d276951b3a30"
+  },
+  "split": {
+    "version": "split_v0",
+    "sha256": "5c5f279d91990f76bd7c204a3280ba1ee52f438f9d63925ee36043ea6b687141"
+  },
+  "measurement_calibration": {
+    "version": "sim_v2",
+    "file": "config/perception/measurement_calibration_sim_v2.yaml",
+    "sha256": "1901ffe7c1c09333c2ad2cd354d72cfd32aad40edfb121d44b741a44623338bb"
+  },
+  "arm_poses_deg": {
+    "rest": "the arm as the sim starts it",
+    "d5_parked_v0": {
+      "shoulder_pitch": 11.01,
+      "shoulder_roll": 0.18,
+      "arm_yaw": -3.88,
+      "elbow_pitch": -103.02,
+      "forearm_yaw": -2.03,
+      "wrist_pitch": -4.63,
+      "wrist_roll": 30.46
+    },
+    "d5_parked_v1": {
+      "shoulder_pitch": 8.88,
+      "shoulder_roll": -0.61,
+      "arm_yaw": 4.43,
+      "elbow_pitch": -107.71,
+      "forearm_yaw": -1.27,
+      "wrist_pitch": 4.0,
+      "wrist_roll": 31.77
+    }
+  },
+  "seeds": {
+    "summary_sample_seed": null,
+    "sample": null,
+    "cases": 1176,
+    "random_variants": [
+      "random2026",
+      "random7"
+    ],
+    "pool": "pool_black, pool_family, --random-seeds"
+  },
+  "api": {
+    "model_id": "claude-opus-5-5",
+    "prompt": {
+      "version": "prompt_v2",
+      "sha256": "4fa6cffdbf8181ac8bfed8e4c1c86bc63a0a443f6f5503f3e327b1e7bd7e673e"
+    },
+    "spec_block": {
+      "version": "spec_block_v2",
+      "sha256": "963973c007bf246923b5c94048d06fa4e15e8c508946bd0067a409d468669b42"
+    },
+    "calls": 285,
+    "spent_usd": 2.406778,
+    "max_usd": 3.0,
+    "configuration": "F-active, arm at rest only"
+  },
+  "wall_time": {
+    "projected": null,
+    "actual_start_local": "2026-12-04 00:35",
+    "actual_end_local": "2026-12-04 05:57",
+    "note": "start/end are the first and last run artefacts' file times, all runs including renders and the F run; no pre-run projection was recorded in the repo or run folders, so the projected figure is not available"
+  },
+  "columns": {
+    "truth": "reference disposition from the sim's truth",
+    "*_final": "disposition or refused:<code>",
+    "*_route": "remeasure route at the final decision",
+    "looks": "looks used when decided"
+  }
+}

@@ -2,6 +2,7 @@
 passive ladder's look is taken where the table says none (D3), and the new figures are computed. Offline: the
 re-look "renders" are copies of the fixture looks (plumbing, not geometry) made by a fake renderer that checks every
 plan it is given with look_plan.load_plan, as the render script does."""
+import importlib.util
 import json
 import shutil
 import sys
@@ -10,9 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "scripts"), str(Path(__file__).resolve().parent)]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "scripts")]  # not tests/: the vosk model dir shadows vosk
 import run_dev_trials as trials  # noqa: E402
-from test_dev_trials import POSES, lay_out  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "_test_dev_trials_helpers", Path(__file__).resolve().parent / "test_dev_trials.py")
+_helpers = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_helpers)
+POSES, lay_out, Stub = _helpers.POSES, _helpers.lay_out, _helpers.Stub
 
 from reachy_ai.reasoner import active_looks as al  # noqa: E402
 from reachy_ai.reasoner import look_plan as lp  # noqa: E402
@@ -145,9 +151,32 @@ def test_the_run_records_the_looks_table_the_plan_and_the_arm_condition(active):
     assert meta["plan_sha256"] and meta["modelled_time_assumptions"] == al.ASSUMED
 
 
-def test_only_e_looks_actively_and_the_ai_is_not_part_of_this_slice(active, tmp_path):
-    with pytest.raises(SystemExit, match="--ai"):
-        trials.main([*with_out(active, tmp_path / "x"), "--ai", "F", "--max-calls", "5"], renderer=active.renderer)
+def test_only_f_may_run_as_an_ai_configuration_in_an_active_run(active, tmp_path):
+    with pytest.raises(SystemExit, match="only F"):
+        trials.main([*with_out(active, tmp_path / "x"), "--ai", "C", "--max-calls", "5"], renderer=active.renderer)
+
+
+def test_f_active_is_served_through_the_look_table_and_recorded(active, tmp_path):
+    stub = Stub("remeasure")
+    out = tmp_path / "f"
+    argv = with_out(active, out)
+    argv[argv.index("--look-renders") + 1] = str(tmp_path / "looks")   # a fresh folder: renders are never overwritten
+    assert trials.main([*argv, "--ai", "F", "--max-calls", "500"],
+                       provider=stub, renderer=active.renderer) == 0
+    looks = json.loads((out / "looks.json").read_text())
+    assert stub.users and all("F" in e["decided_looks"] for e in looks)
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["meta"]["ai"]["configurations"] == ["F"] and summary["meta"]["active"]["arm_condition"] == "rest"
+
+
+def test_the_second_d5_condition_is_a_named_pose_inside_the_arms_travel():
+    from reachy_ai.motion import arm_routes
+    v1 = lp.PARKED_ARMS["parked_d5_v1"]
+    assert v1["name"] == "d5_parked_v1" and "parked_d5_v1" in lp.ARM_CONDITIONS
+    assert set(v1["joints_deg"]) == set(arm_routes.ARM_JOINTS) and v1["joints_deg"] != lp.PARKED_ARM["joints_deg"]
+    for joint, value in v1["joints_deg"].items():
+        lo, hi = arm_routes.ARM_LIMITS_DEG[joint]
+        assert lo <= value <= hi, joint
 
 
 def test_active_needs_the_passive_renders_and_a_renderer(active, tmp_path):
@@ -189,3 +218,12 @@ def test_a_decision_replaced_by_a_referral_is_still_a_valid_decision(active):
         if entry.case_id in active.cut:
             final = entry.decisions["E"][-1]
             assert final.disposition == "remeasure" and type(final).from_dict(final.to_dict()) == final
+
+
+def test_a_pool_variants_plan_is_rendered_with_the_pool_cases_known(tmp_path, monkeypatch):
+    seen = []
+    renderer = trials.SimLookRenderer(tmp_path, "python3", "rest")
+    monkeypatch.setattr(renderer, "_run", lambda *args: seen.append(args) or "")
+    renderer.render({"version": lp.VERSION, "arm": "rest", "looks": []}, "pool_black", tmp_path / "o")
+    renderer.render({"version": lp.VERSION, "arm": "rest", "looks": []}, "black", tmp_path / "o")
+    assert "--pool" in seen[0] and "--pool" not in seen[1]

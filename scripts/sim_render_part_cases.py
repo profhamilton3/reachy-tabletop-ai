@@ -48,7 +48,7 @@ Active vision, slice 1 (sim #271; tabletop #130, S3):
   --record-arm       record the arm's joint angles (the arm at rest) in case.json as well.
   --robot-segmentation  also write seg_<zoom>_<eye>.png per look: 0 background, 1 the part, 2 the right arm, 3 the
                      rest of the robot (the sim's robot-geometry truth for S1b).
-  --print-poses      print the proposed close and reframe pose for each of the nine cells, from the sim's gaze, and exit.
+  --print-poses      print the proposed close and reframe pose for each of the nine cells, and exit.
 """
 import argparse
 import base64
@@ -216,6 +216,7 @@ def main(argv=None) -> int:
                                               "#84 grading set's when tilted is left out")
     ap.add_argument("--look-plan", type=pathlib.Path, help="render the looks of this look plan (JSON)")
     ap.add_argument("--arm-parked", action="store_true", help="D5: the right arm parked over the board")
+    ap.add_argument("--arm-parked-v1", action="store_true", help="F1: the second D5 pose (d5_parked_v1)")
     ap.add_argument("--record-arm", action="store_true", help="record the arm's joint angles in case.json")
     ap.add_argument("--robot-segmentation", action="store_true",
                     help="write per-look label images: part, right arm, rest of the robot")
@@ -232,9 +233,13 @@ def main(argv=None) -> int:
             plan = lp.load_plan(args.look_plan, known)
         except lp.LookPlanError as exc:
             ap.error(f"look plan refused: {exc}")
-        if args.arm_parked and plan.arm != "parked_d5":
-            ap.error("--arm-parked and a plan whose arm is not parked_d5 disagree: set the plan's arm")
-    arm_condition = "parked_d5" if (args.arm_parked or (plan and plan.arm == "parked_d5")) else "rest"
+        flagged = "parked_d5_v1" if args.arm_parked_v1 else "parked_d5" if args.arm_parked else None
+        if flagged and plan.arm != flagged:
+            ap.error(f"--arm-parked/--arm-parked-v1 and a plan whose arm is not {flagged} disagree: set the plan's arm")
+    if args.arm_parked and args.arm_parked_v1:
+        ap.error("--arm-parked and --arm-parked-v1 are two conditions: give one")
+    arm_condition = ("parked_d5_v1" if args.arm_parked_v1 else "parked_d5" if args.arm_parked
+                     else plan.arm if plan else "rest")
     presets = head_presets()
     if args.head_pose not in presets:
         ap.error(f"--head-pose must be one of {', '.join(sorted(presets))}")
@@ -301,15 +306,16 @@ def main(argv=None) -> int:
                     for n, e in arm_entries.items()}
 
         arm_deg = None
-        if arm_condition == "parked_d5":
-            for joint, deg in lp.PARKED_ARM["joints_deg"].items():  # the sim's own arm, never a robot
+        parked = lp.PARKED_ARMS.get(arm_condition)
+        if parked:
+            for joint, deg in parked["joints_deg"].items():  # the sim's own arm, never a robot
                 sim.controller.set_compliant(arm_entries[joint].mjcf_index, False)
                 sim.controller.set_goal_position(arm_entries[joint].mjcf_index,
                                                  arm_entries[joint].sdk_deg_to_mjcf_rad(deg))
             step(6.0)
-            off = {j: round(arm_readback()[j] - d, 2) for j, d in lp.PARKED_ARM["joints_deg"].items()}
+            off = {j: round(arm_readback()[j] - d, 2) for j, d in parked["joints_deg"].items()}
             assert max(abs(v) for v in off.values()) < 1.5, f"the parked arm did not settle on its pose: {off}"
-        if arm_condition == "parked_d5" or plan is not None or args.record_arm:
+        if parked or plan is not None or args.record_arm:
             arm_deg = arm_readback()
 
         def go_neck(goal: dict) -> dict:

@@ -1,7 +1,6 @@
 """The look plan (S3, #130): explicit neck pose and zoom per case, the #273 margin, held-out refusal, provenance, and
 the D5 arm-parked condition. Pure checks here; one offline render when the sim's Python is at hand."""
 import copy
-import importlib.util
 import json
 import os
 import subprocess
@@ -43,7 +42,7 @@ def load(doc, known=KNOWN):
 
 def test_a_valid_plan_loads_with_its_hash():
     loaded = load(plan(look(), look(id="L2", action="reframe", previous="L1")))
-    assert [l.id for l in loaded.looks] == ["L1", "L2"] and loaded.arm == "rest"
+    assert [lk.id for lk in loaded.looks] == ["L1", "L2"] and loaded.arm == "rest"
     assert len(loaded.sha256) == 64
     assert loaded.looks[0].neck == NECK and loaded.looks[0].zooms == ("OUT", "IN")
     assert load(plan()).sha256 == load(plan()).sha256
@@ -221,8 +220,8 @@ def test_one_look_renders_with_its_reference_and_provenance(tmp_path):
     assert (folder / "OUT_left.jpg").exists() and (folder / "OUT_right.jpg").exists()
     assert not (folder / "IN_left.jpg").exists()                    # only the zooms the plan names
     case = json.loads((folder / "case.json").read_text())
-    assert case["look"]["look"]["id"] == "L1" and case["neck_deg"]["neck_pitch"] == pytest.approx(62.0, abs=2.0)   # the sim's neck settles 1 to 1.5 deg past a pitch goal
+    assert case["look"]["look"]["id"] == "L1" and case["neck_deg"]["neck_pitch"] == pytest.approx(62.0, abs=2.0)
     key = case["look"]["empty_reference"]
     assert (tmp_path / "o" / "black" / f"_empty@{key}" / "OUT_left.jpg").exists()
     looks = json.loads((tmp_path / "o" / "looks.json").read_text())
-    assert [l["look"]["id"] for l in looks["looks"]] == ["L1"]
+    assert [lk["look"]["id"] for lk in looks["looks"]] == ["L1"]
