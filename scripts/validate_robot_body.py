@@ -26,6 +26,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade_part_perception as grader  # noqa: E402
+
 from reachy_ai.perception import part_perception as pp  # noqa: E402
 from reachy_ai.perception import robot_body as rb  # noqa: E402
 

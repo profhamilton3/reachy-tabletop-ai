@@ -1379,3 +1379,7 @@ F-active was not run on the parked conditions.
 - To serve a shared look chain when only F asks for a look, `ActiveLooks.serve` follows the first configuration still
   asking (E first). The skip counterfactual only cuts looks E asked for.
 - Renders and outputs are not committed (`outputs/dev_trials/s5-*`). Report: `scripts/s5_report.py`.
+- Per-case results are committed under `docs/results/s5/`: `<arm>_cases.csv` (truth, E-passive, E-active and, for the arm at
+  rest, F-active outcome per case), `<arm>_looks.csv` (every look with its looks_v0 row id), and `manifest.json` (hashes,
+  sim commit, arm poses, seeds, API cost, wall time; the pre-run wall-time projection was not recorded, so it is null).
+  Regenerate with `scripts/s5_export_results.py`.

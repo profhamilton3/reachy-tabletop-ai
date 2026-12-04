@@ -104,10 +104,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grade_part_perception as grader  # noqa: E402
 
+from reachy_ai import config as project_config  # noqa: E402
 from reachy_ai.perception import focus  # noqa: E402
 from reachy_ai.perception import measurement_calibration as mcal  # noqa: E402
 from reachy_ai.perception.procedures import REFOCUS_SHARE, SWEEP_PRESETS  # noqa: E402
-from reachy_ai import config as project_config  # noqa: E402
 from reachy_ai.reasoner import active_looks as al  # noqa: E402
 from reachy_ai.reasoner import ai  # noqa: E402
 from reachy_ai.reasoner import contract as c  # noqa: E402
@@ -159,8 +159,8 @@ class Look:
     reference: dict            # as DecisionStore.add_outcome takes it
     label: dict                # {"answer", "why", "hidden", "reasons"}
     named: dict | None = None  # the re-look this look names: {"kind", "pose"}
-    ladder: str = "board_view"  # the head-sweep pose the passive ladder stands at (an active look leaves it where it was)
-    served: dict | None = None  # active runs: the look that produced this one (ActiveLooks.serve), None for a first look
+    ladder: str = "board_view"  # the head-sweep pose the passive ladder stands at (an active look leaves it there)
+    served: dict | None = None  # active runs: the look that produced this one (ActiveLooks.serve); None if first
     neck: dict | None = None    # active runs: this look's neck goal (annotate)
     modelled_s: dict | None = None  # active runs: active_looks.modelled_seconds, None for a first look
 
@@ -600,7 +600,7 @@ def cell_of(case: dict, name: str) -> str:
 
 class SimLookRenderer:
     """Renders a look plan with the simulator's own world (scripts/sim_render_part_cases.py, run with the SIM's Python:
-    the one with MuJoCo). Offline: no server and no motion; the plan is checked by the render script before any frame."""
+    the one with MuJoCo). Offline: no server and no motion; the render script checks the plan before any frame."""
 
     def __init__(self, sim_repo: Path, sim_python: str, arm_condition: str):
         self.sim_repo, self.sim_python, self.arm_condition = sim_repo, sim_python, arm_condition
@@ -653,7 +653,8 @@ class ActiveLooks:
             previous = entry.looks[-1].served and looks_mod.Look(
                 entry.looks[-1].served["action"], entry.looks[-1].served["row"], entry.looks[-1].served["variant"],
                 entry.looks[-1].served["escalated"])
-            facts = looks_mod.facts_from_details(look.row["details"], orientation=look.row["observation"]["orientation"])
+            facts = looks_mod.facts_from_details(
+                look.row["details"], orientation=look.row["observation"]["orientation"])
             choice = looks_mod.choose_look(self.table, rule_id, look.request.observation.sufficiency, facts,
                                            previous or None)
             served = {"action": choice.action, "row": choice.row, "variant": choice.variant,
@@ -782,7 +783,7 @@ def time_per_look(active: list[Entry], passive: list[Entry]) -> dict:
         for look in entry.looks[1:]:
             by_source.setdefault(look.served["source"], []).append(look.modelled_s["total_s"])
             by_action.setdefault(look.served["action"], []).append(look.modelled_s["total_s"])
-    per_case = lambda entries: _tally([sum(l.modelled_s["total_s"] for l in e.looks[1:]) for e in entries])  # noqa: E731
+    per_case = lambda entries: _tally([sum(lk.modelled_s["total_s"] for lk in e.looks[1:]) for e in entries])  # noqa: E731
     return {"by_source": {k: _tally(v) for k, v in by_source.items()},
             "by_action": {k: _tally(v) for k, v in by_action.items()},
             "per_case": {"active": per_case(active), "passive": per_case(passive)}, "assumed": al.ASSUMED}
@@ -1345,7 +1346,8 @@ def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", type=Path, required=True, help="the first looks (board_view), with render_truth")
     ap.add_argument("--relooks", help="<root>/<head pose>/<scene>/<case>: the re-look renders; or `active`: serve each "
-                    "re-look through looks_v0 and a look plan (S4), the passive ladder's look where the table says none")
+                    "re-look through looks_v0 and a look plan (S4), the passive ladder's look where the table "
+                         "says none")
     ap.add_argument("--passive-relooks", type=Path, help="with --relooks active: the passive ladder's re-look renders")
     ap.add_argument("--look-renders", type=Path, help="with --relooks active: where the active looks are rendered")
     ap.add_argument("--sim-repo", type=Path, help="with --relooks active: the simulator checkout (pinned commit)")

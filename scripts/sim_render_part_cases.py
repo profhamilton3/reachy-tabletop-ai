@@ -48,7 +48,7 @@ Active vision, slice 1 (sim #271; tabletop #130, S3):
   --record-arm       record the arm's joint angles (the arm at rest) in case.json as well.
   --robot-segmentation  also write seg_<zoom>_<eye>.png per look: 0 background, 1 the part, 2 the right arm, 3 the
                      rest of the robot (the sim's robot-geometry truth for S1b).
-  --print-poses      print the proposed close and reframe pose for each of the nine cells, from the sim's gaze, and exit.
+  --print-poses      print the proposed close and reframe pose for each of the nine cells, and exit.
 """
 import argparse
 import base64
