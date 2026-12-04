@@ -2,7 +2,7 @@
 # The first row that matches wins; its id is recorded with the look. The row CONDITIONS are in
 # src/reachy_ai/reasoner/looks.py (no language model); this file holds the version, each row's look and the
 # second-look escalation, and its sha256 is the hash recorded with every run (D7: it joins the policy freeze, fixed
-# before any held-out run). Written and tuned on development cases only. Not frozen.
+# before any held-out run). Written and tuned on development cases only. Not frozen; K4b (owner, 2026-12-03, E1) is its last change before the freeze (D7).
 #
 # Looks: none (take no active look), fresh (same pose, command the zoom again, new pair), close (aim at the part's
 # cell, zoom OUT then IN, refocus), reframe (the close pose with a fixed yaw offset, zoom IN, focus lock).
@@ -22,6 +22,9 @@ rows:
   - id: K4
     when: "occluded, caused by the frame edge / the robot's body"
     looks: {frame_edge: close, robot_body: reframe}
+  - id: K4b
+    when: "the board is not found (no board pose) in an eye while the projected arm covers the board region in that eye (E1, 2026-12-03)"
+    looks: {default: reframe}
   - id: K5
     when: "occluded, caused by another object, the part moving, or no solid fitting"
     looks: {default: none}

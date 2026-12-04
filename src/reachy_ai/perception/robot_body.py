@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 from reachy_ai.motion import arm_routes
+from reachy_ai.perception import part_geometry as pg
 
 #: The sim world's position of the board frame's origin: the centre square (r2c2) on the table top
 #: (scenes/FWDCenterLabMCC.yaml: x 0.4318, y 0, surface 0.7405). board = world - this.
@@ -170,3 +171,43 @@ def assess(pose: Optional[ArmPose], eye_poses: dict, part_masks: dict) -> dict:
     result = assess_capsules(arm_capsules_board(pose), eye_poses, part_masks)
     result["arm_deg"] = {**pose.joints_deg, **({} if pose.gripper_deg is None else {"r_gripper": pose.gripper_deg})}
     return result
+
+
+def board_arm_capsules(capsules, eye_poses: dict, lenses: dict, shape, rig) -> dict:
+    """K4b (owner, 2026-12-03): is the board lost in an eye while the arm covers the board's region there?
+
+    `eye_poses`: eye -> the board pose found at any zoom, or None. A lost eye gets the other eye's pose through the
+    stereo `rig` ((R, T), x_right = R x_left + T; `lenses`: eye -> that eye's lens), and the projected arm is
+    compared with the board's region (the taped grid's outer square) in it. States: "board_found" (no eye lost),
+    "board_lost_arm_covers" (an eye lost and at least MIN_OVERLAP_PX arm pixels on its board region), "board_lost"
+    (lost, the arm not over the region), "unknown" (lost, but no pose to project with: both eyes lost, or no rig)."""
+    lost = [eye for eye, pose in eye_poses.items() if pose is None]
+    eyes = {eye: {"lost": eye in lost} for eye in eye_poses}
+    if not lost:
+        return {"state": "board_found", "eyes": eyes}
+    found = next((eye for eye, pose in eye_poses.items() if pose is not None), None)
+    if found is None:
+        return {"state": "unknown", "reason": "the board has no pose in either eye to project the arm with",
+                "eyes": eyes}
+    if rig is None:
+        return {"state": "unknown", "reason": "no stereo rig to carry the other eye's pose over", "eyes": eyes}
+    covered = False
+    for eye in lost:
+        derived = pg.pose_in_other_eye(eye_poses[found], lenses[eye], *rig)
+        region = derived.board_mask(shape, 0.02)
+        px = int((capsule_mask(derived, capsules, shape) & region).sum())
+        eyes[eye].update(pose_from=found, arm_px_on_board=px)
+        covered = covered or px >= MIN_OVERLAP_PX
+    return {"state": "board_lost_arm_covers" if covered else "board_lost", "eyes": eyes,
+            "min_overlap_px": MIN_OVERLAP_PX}
+
+
+def board_arm(pose: Optional[ArmPose], eye_poses: dict, lenses: dict, shape, rig) -> dict:
+    """board_arm_capsules from joint angles. "unknown" without a usable arm pose when an eye is lost; a board found
+    in both eyes needs no arm."""
+    if all(p is not None for p in eye_poses.values()):
+        return {"state": "board_found", "eyes": {eye: {"lost": False} for eye in eye_poses}}
+    if pose is None:
+        return {"state": "unknown", "reason": "no arm joint angles were recorded with this capture",
+                "eyes": {eye: {"lost": p is None} for eye, p in eye_poses.items()}}
+    return board_arm_capsules(arm_capsules_board(pose), eye_poses, lenses, shape, rig)

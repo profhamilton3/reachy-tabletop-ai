@@ -25,7 +25,7 @@ ACTIONS = ("none", "fresh", "close", "reframe")
 #: Each row's variants: what the table's `looks` mapping must name, no more and no less.
 VARIANTS = {
     "K1": ("default",), "K2": ("default",), "K3": ("default",),
-    "K4": ("frame_edge", "robot_body"), "K5": ("default",),
+    "K4": ("frame_edge", "robot_body"), "K4b": ("default",), "K5": ("default",),
     "K6": ("top_face_out_of_picture", "orientation_not_upright"),
     "K7": ("default",), "K8": ("default",),
     "K9": ("lying_or_rotated", "unknown"), "K10": ("default",), "K11": ("default",),
@@ -45,6 +45,7 @@ class LookFacts:
     orientation: str                                 # the observation's orientation
     missing: tuple = ()                              # missing measurements, for configurations C and D
     causes: dict = field(default_factory=dict)       # flag -> frozenset of the analyser's cause codes
+    board_lost_under_arm: bool = False               # K4b: no board pose in an eye while the arm covers its region
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,7 @@ def load_looks(directory: Path | str = LOOKS_DIR, file: str = LOOKS_FILE) -> Loo
             p._require(set(looks.values()) <= set(ACTIONS), f"{w}.rows.{rid}.looks",
                        f"actions must be among {', '.join(ACTIONS)}")
             rows[rid] = dict(looks)
-        p._require(list(rows) == list(VARIANTS), w + ".rows", "rows K1 to K14 must all be listed, in order")
+        p._require(list(rows) == list(VARIANTS), w + ".rows", "rows K1 to K14 (with K4b) must all be listed, in order")
         escalation = p._keys(w + ".escalation", data["escalation"], ESCALATION_FROM)
         p._require(set(escalation.values()) <= set(ACTIONS), w + ".escalation", "unknown action")
     except p.PolicyError as exc:
@@ -93,8 +94,9 @@ def facts_from_details(details: dict, *, orientation: str, missing: tuple = ()) 
     """The facts from an analysis's `details` (S1's `causes` and `measured_at`)."""
     causes = {flag: frozenset(entry["code"] for entry in entries)
               for flag, entries in (details.get("causes") or {}).items()}
+    arm = (details.get("board_arm") or {}).get("state") == "board_lost_arm_covers"
     return LookFacts(measured_at=details.get("measured_at"), orientation=orientation, missing=tuple(missing),
-                     causes=causes)
+                     causes=causes, board_lost_under_arm=arm)
 
 
 def _row_and_variant(rule_id: Optional[str], flags: c.Sufficiency, facts: LookFacts) -> tuple[str, str]:
@@ -105,11 +107,13 @@ def _row_and_variant(rule_id: Optional[str], flags: c.Sufficiency, facts: LookFa
         return "K2", "default"
     if flags.blurred:
         return "K3", "default"
+    if flags.occluded and "frame_edge" in caused("occluded"):
+        return "K4", "frame_edge"
+    if flags.occluded and "robot_body" in caused("occluded"):
+        return "K4", "robot_body"
+    if facts.board_lost_under_arm:  # K4b (E1, owner 2026-12-03): a lost board is not an occlusion flag
+        return "K4b", "default"
     if flags.occluded:
-        if "frame_edge" in caused("occluded"):
-            return "K4", "frame_edge"
-        if "robot_body" in caused("occluded"):
-            return "K4", "robot_body"
         return "K5", "default"
     if flags.feature_not_visible:
         if "orientation_not_upright" in caused("feature_not_visible") or facts.orientation != "upright":

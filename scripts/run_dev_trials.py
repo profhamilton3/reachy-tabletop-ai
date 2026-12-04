@@ -84,9 +84,12 @@ holding only that slice. "First look" figures replay only each case's first look
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
 import json
 import multiprocessing
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -104,8 +107,12 @@ import grade_part_perception as grader  # noqa: E402
 from reachy_ai.perception import focus  # noqa: E402
 from reachy_ai.perception import measurement_calibration as mcal  # noqa: E402
 from reachy_ai.perception.procedures import REFOCUS_SHARE, SWEEP_PRESETS  # noqa: E402
+from reachy_ai import config as project_config  # noqa: E402
+from reachy_ai.reasoner import active_looks as al  # noqa: E402
 from reachy_ai.reasoner import ai  # noqa: E402
 from reachy_ai.reasoner import contract as c  # noqa: E402
+from reachy_ai.reasoner import look_plan as lp  # noqa: E402
+from reachy_ai.reasoner import looks as looks_mod  # noqa: E402
 from reachy_ai.reasoner import policy as disposition  # noqa: E402
 from reachy_ai.reasoner.store import ACTED_WHEN_NOT_READY, COMMITTED, CORRECT, DecisionStore, cost_key  # noqa: E402
 
@@ -152,15 +159,22 @@ class Look:
     reference: dict            # as DecisionStore.add_outcome takes it
     label: dict                # {"answer", "why", "hidden", "reasons"}
     named: dict | None = None  # the re-look this look names: {"kind", "pose"}
+    ladder: str = "board_view"  # the head-sweep pose the passive ladder stands at (an active look leaves it where it was)
+    served: dict | None = None  # active runs: the look that produced this one (ActiveLooks.serve), None for a first look
+    neck: dict | None = None    # active runs: this look's neck goal (annotate)
+    modelled_s: dict | None = None  # active runs: active_looks.modelled_seconds, None for a first look
 
     def to_dict(self) -> dict:
-        return {"index": self.index, "pose": self.pose, "blur": self.blur, "request_id": self.request.request_id,
+        out = {"index": self.index, "pose": self.pose, "blur": self.blur, "request_id": self.request.request_id,
                 "bundle_sha256": self.row["part_bundle_sha256"], "reference": self.reference, "label": self.label,
                 "relook_named": self.named, "measured_at": self.row["details"].get("measured_at"),
                 "board_pose_path_in": board_pose_path_in(self.row),
                 "observed": {k: self.row["observation"][k] for k in ("kind", "height_mm", "width_mm", "hole",
                                                                      "orientation")},
                 "flags": sorted(self.request.observation.sufficiency.raised())}  # as the request has them
+        if self.neck is not None:
+            out.update(neck=self.neck, served=self.served, modelled_s=self.modelled_s)
+        return out
 
 
 @dataclass
@@ -354,6 +368,8 @@ class Renders:
         self.case_json: dict[str, dict] = {}
         self.ratios: dict[tuple, dict] = {}
         self._references: dict[str, bytes] = {}
+        self.empties: dict[str, Path] = {}  # an active look's folder -> its empty-board reference folder
+        self.arm_condition: str | None = None  # active runs: every render must have been made with this arm
         self.family_rgba = {}
         for folder in sorted((cases / "family").glob("up_*_r2c2")):
             case = json.loads((folder / "case.json").read_text())
@@ -371,13 +387,23 @@ class Renders:
         folder = root / variant / case
         if not (folder / "case.json").exists():
             raise SystemExit(f"the re-look render {folder} is missing")
+        self.check_arm(folder)
         return str(folder)
 
-    def _reference(self, variant_dir: Path) -> bytes:
-        key = str(variant_dir)
+    def check_arm(self, folder) -> None:
+        """Active runs: a render made with the other arm condition would change what the analyser sees."""
+        if self.arm_condition is None:
+            return
+        made = json.loads((Path(folder) / "case.json").read_text()).get("arm_condition", "rest")
+        if made != self.arm_condition:
+            raise SystemExit(f"{folder}: rendered with the arm condition {made!r}, but this run's is "
+                             f"{self.arm_condition!r} (--arm-parked: the right arm parked over the board, D5)")
+
+    def _reference(self, empty_dir: Path) -> bytes:
+        key = str(empty_dir)
         if key not in self._references:
-            empty = json.loads((variant_dir / "_empty" / "case.json").read_text())
-            self._references[key] = grader.bundle(variant_dir / "_empty", {**empty, "case": "empty"},
+            empty = json.loads((empty_dir / "case.json").read_text())
+            self._references[key] = grader.bundle(empty_dir, {**empty, "case": "empty"},
                                                   {"design_id": "empty", "orientation": None,
                                                    "top_face_visible": None, "observation": None})
         return self._references[key]
@@ -398,7 +424,8 @@ class Renders:
         return [(job[0], job[3]) for job in jobs]
 
     def grade(self, keys: list[tuple[str, float]]) -> None:
-        jobs = [(folder, self._reference(Path(folder).parent), self.family_rgba, blur, self.calibrate)
+        jobs = [(folder, self._reference(self.empties.get(folder, Path(folder).parent / "_empty")),
+                 self.family_rgba, blur, self.calibrate)
                 for folder, blur in dict.fromkeys(keys) if (folder, blur) not in self.rows]
         self.add(jobs)
 
@@ -414,22 +441,27 @@ class Renders:
 
 
 def make_look(renders: Renders, policy: disposition.Policy, entry: Entry, index: int, pose: str, folder: str,
-              blur: float) -> Look:
+              blur: float, ladder: str | None = None) -> Look:
     row = renders.rows[(folder, blur)]
     request = build_request(row, entry.injected, case_id=entry.case_id, count=index, pose=pose)
     reference, label = look_reference(policy.spec, row, renders.case(folder), renders.blur_ratios(folder, blur),
                                       entry.injected, index)
-    return Look(index, pose, blur, folder, row, request, reference, label, relook_named(row, request, pose))
+    ladder = ladder or pose
+    return Look(index, pose, blur, folder, row, request, reference, label, relook_named(row, request, ladder),
+                ladder=ladder)
+
+
+def kept_blur(renders: Renders, look: Look) -> float:
+    """The blur a re-look of `look` keeps: it stays only if the focus lock would not refocus."""
+    if look.blur and min(renders.blur_ratios(look.folder, look.blur).values()) < REFOCUS_SHARE:
+        return 0.0
+    return look.blur
 
 
 def relook_key(renders: Renders, look: Look) -> tuple[str, str, float]:
     """(pose, folder, blur) of the re-look `look` names. The blur stays only if the focus lock would not refocus."""
     pose = look.named["pose"]
-    folder = renders.folder(pose, look.row["variant"], look.row["case"])
-    blur = look.blur
-    if blur and min(renders.blur_ratios(look.folder, blur).values()) < REFOCUS_SHARE:
-        blur = 0.0
-    return pose, folder, blur
+    return pose, renders.folder(pose, look.row["variant"], look.row["case"]), kept_blur(renders, look)
 
 
 def candidates(renders: Renders, keys: list, policy: disposition.Policy) -> list[dict]:
@@ -551,8 +583,274 @@ class AIRun:
         return decision
 
 
+# ---------------------------------------------------------------- active looks (S4, #131)
+
+ACTIVE_CONFIGURATIONS = ("A", "E")  # B is the passive ladder's baseline; the AI configurations are not in slice 1's S4
+WRONG_TYPES = ("false_accept", "false_reject_or_scrap", "wrong_routing")
+
+
+def cell_of(case: dict, name: str) -> str:
+    """The cell a case's part stands on: the render's placement, else the one the case's name ends in, else r2c2."""
+    cell = (case.get("placement") or {}).get("cell")
+    if cell:
+        return cell
+    match = re.search(r"_(r[123]c[123])$", name)
+    return match.group(1) if match else "r2c2"
+
+
+class SimLookRenderer:
+    """Renders a look plan with the simulator's own world (scripts/sim_render_part_cases.py, run with the SIM's Python:
+    the one with MuJoCo). Offline: no server and no motion; the plan is checked by the render script before any frame."""
+
+    def __init__(self, sim_repo: Path, sim_python: str, arm_parked: bool):
+        self.sim_repo, self.sim_python, self.arm_parked = sim_repo, sim_python, arm_parked
+        self.script = Path(__file__).resolve().parent / "sim_render_part_cases.py"
+
+    def _run(self, *args) -> str:
+        result = subprocess.run([self.sim_python, str(self.script), "--sim-repo", str(self.sim_repo), *args],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise SystemExit(f"the look render failed ({self.sim_python}):\n{result.stderr[-2000:]}")
+        return result.stdout
+
+    def poses(self) -> dict:
+        with tempfile.TemporaryDirectory() as folder:
+            return json.loads(self._run("--out", folder, "--print-poses"))
+
+    def render(self, plan: dict, variant: str, out: Path) -> Path:
+        """<out>/run-<variant>/<variant>/<case>@<id>/ and the references; returns <out>/run-<variant>."""
+        target = out / f"run-{variant}"
+        out.mkdir(parents=True, exist_ok=True)
+        plan_file = out / f"plan-{variant}.json"
+        plan_file.write_text(json.dumps(plan, indent=1) + "\n")
+        self._run("--out", str(target), "--variants", variant, "--look-plan", str(plan_file), "--segmentation",
+                  *(["--arm-parked"] if self.arm_parked else []))
+        return target
+
+
+@dataclass
+class ActiveLooks:
+    """Serves each re-look through looks_v0 (choose_look): an active look is rendered through the look plan; a look
+    the table says `none` takes the passive ladder's look anyway (D3), so that the two arms differ only where the
+    table names an active look. Only E (and A, which never re-looks) decides in an active run."""
+    renders: Renders
+    table: looks_mod.Looks
+    renderer: object
+    poses: dict
+    arm: str            # look_plan.ARM_CONDITIONS
+    work: Path          # the renders' folder
+    plans: list = field(default_factory=list)   # every plan document rendered, in order
+
+    def serve(self, waiting: list, index: int) -> dict:
+        """{id(entry): (pose label, folder, blur, served)} for the re-look `index` of each waiting entry."""
+        wanted, jobs = {}, {}
+        for entry in waiting:
+            look, decision = entry.looks[-1], entry.decisions["E"][-1]
+            rule_id = decision.reasons[0].rule_id
+            previous = entry.looks[-1].served and looks_mod.Look(
+                entry.looks[-1].served["action"], entry.looks[-1].served["row"], entry.looks[-1].served["variant"],
+                entry.looks[-1].served["escalated"])
+            facts = looks_mod.facts_from_details(look.row["details"], orientation=look.row["observation"]["orientation"])
+            choice = looks_mod.choose_look(self.table, rule_id, look.request.observation.sufficiency, facts,
+                                           previous or None)
+            served = {"action": choice.action, "row": choice.row, "variant": choice.variant,
+                      "escalated": choice.escalated, "rule_id": rule_id, "looks_table_sha256": self.table.sha256,
+                      "source": "passive_ladder" if choice.action == "none" else "active_plan",
+                      "plan_look_id": None, "provenance": None, "neck": None, "zooms": None}
+            if choice.action == "none":
+                pose, folder, blur = relook_key(self.renders, look)
+                wanted[id(entry)] = (pose, folder, blur, served)
+                continue
+            variant, case = look.row["variant"], look.row["case"]
+            cell = cell_of(self.renders.case(look.folder), case)
+            neck = al.neck_for(choice.action, cell, self.poses)
+            key = (variant, case, choice.action, tuple(neck.values()))
+            if key not in jobs:
+                look_id = f"r{index}-{len(jobs):04d}"
+                jobs[key] = {"id": look_id, "entry": al.plan_entry(look_id, case, choice.action, cell, self.poses,
+                                                                   row=choice.row, rule_id=rule_id),
+                             "users": []}
+            jobs[key]["users"].append((entry, served, kept_blur(self.renders, look)))
+        round_dir = self.work / f"round{index}"
+        for variant in sorted({key[0] for key in jobs}):
+            plan = al.plan_document(self.arm, [j["entry"] for k, j in jobs.items() if k[0] == variant])
+            rendered = self.renderer.render(plan, variant, round_dir)
+            root = Path(rendered) if rendered else round_dir
+            self.plans.append(plan)
+            for key, job in jobs.items():
+                if key[0] != variant:
+                    continue
+                folder = root / variant / f"{key[1]}@{job['id']}"
+                if not (folder / "case.json").exists():
+                    raise SystemExit(f"the look render {folder} is missing")
+                self.renders.check_arm(folder)
+                provenance = json.loads((folder / "case.json").read_text())["look"]
+                self.renders.empties[str(folder)] = root / variant / f"_empty@{provenance['empty_reference']}"
+                for entry, served, blur in job["users"]:
+                    served.update(plan_look_id=job["id"], provenance=provenance, neck=job["entry"]["neck"],
+                                  zooms=job["entry"]["zooms"])
+                    wanted[id(entry)] = (f"{served['action']}:{provenance['empty_reference']}", str(folder), blur,
+                                         served)
+        return wanted
+
+
+def annotate(entries: list[Entry]) -> None:
+    """Each look's neck goal and, from the second, its modelled time (active_looks.modelled_seconds): an active look's
+    from its plan, a passive-ladder look's from the head sweep's preset (zoom IN again: no move, one zoom)."""
+    for entry in entries:
+        for i, look in enumerate(entry.looks):
+            if i == 0:
+                look.neck = dict(al.BOARD_VIEW_NECK)
+                continue
+            before = entry.looks[i - 1]
+            served = look.served or {}
+            if served.get("source") == "active_plan":
+                look.neck, zooms = dict(served["neck"]), tuple(served["zooms"])
+            else:
+                look.neck = dict(zip(lp.NECK_JOINTS, (float(v) for v in project_config.HEAD_PRESETS[look.pose])))
+                zooms = ("IN",) if before.named["kind"] == "zoom_in" else al.ZOOMS
+            look.modelled_s = al.modelled_seconds(before.neck, look.neck, zooms)
+
+
+def skip_entries(entries: list[Entry]) -> tuple[list[Entry], dict]:
+    """D3's counterfactual (E-active-skip), computed from the E-active run: a case whose table row says `none` refers
+    at that look instead of taking the passive ladder's look; every other case is unchanged. (entries, the truncated
+    cases' final decisions)."""
+    out, cut = [], {}
+    for entry in entries:
+        stop = next((i for i, look in enumerate(entry.looks) if look.served and look.served["action"] == "none"), None)
+        if stop is None:
+            out.append(entry)
+            continue
+        decisions = {k: v[:stop] for k, v in entry.decisions.items()}
+        decisions["E"][-1] = dataclasses.replace(decisions["E"][-1], remeasure_route="refer")
+        out.append(Entry(entry.scene, entry.condition, entry.set, entry.case_id, entry.design, entry.piece,
+                         entry.injected, entry.looks[:stop], decisions))
+        final = decisions["E"][-1]
+        cut[entry.case_id] = {"looks": stop, "final": {"disposition": final.disposition,
+                                                       "remeasure_route": final.remeasure_route,
+                                                       "refusal": final.refusal}}
+    return out, cut
+
+
+def compare_to_passive(passive: list[Entry], active: list[Entry]) -> dict:
+    """E-active against E-passive, case by case: referrals converted (passive referred, active commits, split into
+    correct and wrong), wrong decisions added (active commits wrongly where passive did not: acceptance 0), and
+    committed cases lost (passive committed, active refers)."""
+    before = {e.case_id: e for e in passive}
+    out = {"cases": len(active), "referrals_converted": 0, "converted_correct": 0, "converted_wrong": 0,
+           "wrong_decisions_added": 0, "committed_lost": 0, "wrong_added_cases": [], "converted_wrong_cases": []}
+    for entry in active:
+        old = before[entry.case_id]
+        old_type, new_type = case_type(old, "E")[0], case_type(entry, "E")[0]
+        old_final, new_final = old.decisions["E"][-1], entry.decisions["E"][-1]
+        if old_final.disposition == "remeasure" and new_final.disposition in COMMITTED:
+            out["referrals_converted"] += 1
+            right = new_type.startswith("correct_")
+            out["converted_correct" if right else "converted_wrong"] += 1
+            if not right:
+                out["converted_wrong_cases"].append(entry.case_id)
+        if new_type in WRONG_TYPES and old_type not in WRONG_TYPES:
+            out["wrong_decisions_added"] += 1
+            out["wrong_added_cases"].append(entry.case_id)
+        if old_final.disposition in COMMITTED and new_final.disposition == "remeasure":
+            out["committed_lost"] += 1
+    return out
+
+
+def looks_per_case(entries: list[Entry]) -> dict:
+    counts = [len(e.looks) for e in entries]
+    return {"cases": len(counts), "histogram": {str(n): counts.count(n) for n in sorted(set(counts))},
+            "mean": round(sum(counts) / len(counts), 3) if counts else None}
+
+
+def _tally(seconds: list) -> dict:
+    return {"looks": len(seconds), "total_s": round(sum(seconds), 2),
+            "mean_s": round(sum(seconds) / len(seconds), 2) if seconds else None}
+
+
+def time_per_look(active: list[Entry], passive: list[Entry]) -> dict:
+    """Modelled time (active_looks.modelled_seconds) of every re-look, by what served it and by action, and per case."""
+    by_source: dict = {}
+    by_action: dict = {}
+    for entry in active:
+        for look in entry.looks[1:]:
+            by_source.setdefault(look.served["source"], []).append(look.modelled_s["total_s"])
+            by_action.setdefault(look.served["action"], []).append(look.modelled_s["total_s"])
+    per_case = lambda entries: _tally([sum(l.modelled_s["total_s"] for l in e.looks[1:]) for e in entries])  # noqa: E731
+    return {"by_source": {k: _tally(v) for k, v in by_source.items()},
+            "by_action": {k: _tally(v) for k, v in by_action.items()},
+            "per_case": {"active": per_case(active), "passive": per_case(passive)}, "assumed": al.ASSUMED}
+
+
+def futile_looks(active: list[Entry]) -> dict:
+    """Looks that cannot have helped: those of a `none` row (the passive ladder's look, taken for D3's sake), and
+    robot_body looks where the render's own truth says the arm was not on the part (E2: false positives, accepted
+    for slice 1 and reported). The truth needs the first look's seg_*.png (--robot-segmentation); without them a
+    robot_body look is "unverified". K4b looks are counted (the arm is in the picture, the board is lost)."""
+    import validate_robot_body as vrb
+    out = {"none_row_looks": 0, "none_row_cases": 0, "k4b_looks": 0,
+           "robot_body": {"looks": 0, "false_positive": 0, "true_positive": 0, "unverified": 0,
+                          "false_positive_cases": []}}
+    for entry in active:
+        none = [look for look in entry.looks if look.served and look.served["action"] == "none"]
+        out["none_row_looks"] += len(none)
+        out["none_row_cases"] += bool(none)
+        for i, look in enumerate(entry.looks):
+            row = (look.served or {}).get("row")
+            if row == "K4b":
+                out["k4b_looks"] += 1
+            if row == "K4" and look.served["variant"] == "robot_body":
+                tally, cause = out["robot_body"], entry.looks[i - 1]
+                tally["looks"] += 1
+                zoom = cause.row["details"].get("measured_at")
+                try:
+                    state = vrb.truth_state(Path(cause.folder), zoom)["state"] if zoom else None
+                except (OSError, AttributeError, TypeError):
+                    state = None
+                if state is None:
+                    tally["unverified"] += 1
+                elif state == "robot_body":
+                    tally["true_positive"] += 1
+                else:
+                    tally["false_positive"] += 1
+                    tally["false_positive_cases"].append(entry.case_id)
+    out["futile_total"] = out["none_row_looks"] + out["robot_body"]["false_positive"]
+    return out
+
+
+def active_figures(passive: list[Entry], active: list[Entry], skip: list[Entry], cut: dict, passive_scores: dict,
+                   skip_scores: dict) -> dict:
+    return {"passive": passive_scores, "skip": skip_scores, "skip_cases": cut,
+            "vs_passive": compare_to_passive(passive, active),
+            "looks_per_case": {"active": looks_per_case(active), "passive": looks_per_case(passive)},
+            "time_per_look": time_per_look(active, passive), "futile": futile_looks(active)}
+
+
+def active_markdown(figures: dict) -> str:
+    v, f, t = figures["vs_passive"], figures["futile"], figures["time_per_look"]
+    lines = ["### Active looks (E-active against E-passive; smoke figures unless a full run)", "",
+             "| figure | value |", "|---|---|",
+             f"| referrals converted (correct / wrong) | {v['referrals_converted']} ({v['converted_correct']} / "
+             f"{v['converted_wrong']}) |",
+             f"| wrong decisions added (acceptance 0) | {v['wrong_decisions_added']} |",
+             f"| committed cases lost | {v['committed_lost']} |",
+             f"| looks per case, active (mean) | {figures['looks_per_case']['active']['mean']} "
+             f"{figures['looks_per_case']['active']['histogram']} |",
+             f"| looks per case, passive (mean) | {figures['looks_per_case']['passive']['mean']} "
+             f"{figures['looks_per_case']['passive']['histogram']} |",
+             f"| futile looks (none rows + robot_body false positives) | {f['futile_total']} (none rows "
+             f"{f['none_row_looks']}, robot_body false positives {f['robot_body']['false_positive']}, unverified "
+             f"{f['robot_body']['unverified']}, K4b looks {f['k4b_looks']}) |",
+             f"| modelled seconds per case, active / passive | {t['per_case']['active']['mean_s']} / "
+             f"{t['per_case']['passive']['mean_s']} |", "",
+             "Time per look is modelled: " + t["assumed"], ""]
+    return "\n".join(lines) + "\n"
+
+
 def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: str, keep: set | None = None,
-           ai_run: AIRun | None = None) -> list[Entry]:
+           ai_run: AIRun | None = None, active: ActiveLooks | None = None,
+           kept_configurations: tuple = CONFIGURATIONS) -> list[Entry]:
     """Every case (or the `keep` ones): its first look and the re-looks the configurations ask for, each decided by
     the configurations still looking. A never re-looks (it refers)."""
     ai_configurations = () if ai_run is None else ai_run.configurations
@@ -570,7 +868,7 @@ def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: s
         row = renders.rows[(folder, blur)]
         entry = Entry(row["variant"], case["condition"], row["set"], case["case_id"], row["design"], row["piece"],
                       case["injected"], decisions={k: [] for k in ORDER
-                                                   if k in CONFIGURATIONS + ai_configurations})
+                                                   if k in kept_configurations + ai_configurations})
         entry.looks.append(make_look(renders, policy, entry, 0, FIRST_POSE, folder, blur))
         for k in entry.decisions:
             entry.decisions[k].append(decide(entry.looks[0], k))
@@ -579,11 +877,16 @@ def trials(renders: Renders, keys: list, policy: disposition.Policy, code_sha: s
         waiting = [e for e in entries if any(d[-1].remeasure_route == "reobserve" for d in e.decisions.values())]
         if not waiting or renders.relooks is None:
             break
-        wanted = {id(e): relook_key(renders, e.looks[-1]) for e in waiting}
-        renders.grade([(folder, blur) for _, folder, blur in wanted.values()])
+        if active is None:
+            wanted = {id(e): (*relook_key(renders, e.looks[-1]), None) for e in waiting}
+        else:
+            wanted = active.serve(waiting, index)
+        renders.grade([(folder, blur) for _, folder, blur, _ in wanted.values()])
         for entry in waiting:
-            pose, folder, blur = wanted[id(entry)]
-            entry.looks.append(make_look(renders, policy, entry, index, pose, folder, blur))
+            pose, folder, blur, served = wanted[id(entry)]
+            ladder = entry.looks[-1].ladder if served and served["source"] == "active_plan" else None
+            entry.looks.append(make_look(renders, policy, entry, index, pose, folder, blur, ladder))
+            entry.looks[-1].served = served
             for k, made in entry.decisions.items():
                 if made[-1].remeasure_route == "reobserve":
                     made.append(decide(entry.looks[index], k))
@@ -1025,8 +1328,9 @@ def in_a_worker() -> bool:
     return multiprocessing.parent_process() is not None or importing_the_script
 
 
-def main(argv=None, provider: ai.Provider | None = None) -> int:
-    """`provider` stands in for the API in tests; without it, --ai uses ai.build_reasoner()'s."""
+def main(argv=None, provider: ai.Provider | None = None, renderer=None) -> int:
+    """`provider` stands in for the API in tests; without it, --ai uses ai.build_reasoner()'s. `renderer` stands in for
+    the sim in tests of --relooks active (SimLookRenderer's interface: poses(), render(plan, variant, out))."""
     # A worker process imports the script that started the run. If that script calls main() outside
     # `if __name__ == "__main__":`, every worker would run the whole trial again, with the same arguments (and so the
     # same provider and key). Refuse before anything is read, opened or called; the grading pool then stops the run
@@ -1035,7 +1339,14 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
         raise SystemExit(IN_A_WORKER)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", type=Path, required=True, help="the first looks (board_view), with render_truth")
-    ap.add_argument("--relooks", type=Path, help="<root>/<head pose>/<scene>/<case>: the re-look renders")
+    ap.add_argument("--relooks", help="<root>/<head pose>/<scene>/<case>: the re-look renders; or `active`: serve each "
+                    "re-look through looks_v0 and a look plan (S4), the passive ladder's look where the table says none")
+    ap.add_argument("--passive-relooks", type=Path, help="with --relooks active: the passive ladder's re-look renders")
+    ap.add_argument("--look-renders", type=Path, help="with --relooks active: where the active looks are rendered")
+    ap.add_argument("--sim-repo", type=Path, help="with --relooks active: the simulator checkout (pinned commit)")
+    ap.add_argument("--sim-python", default="python3", help="with --relooks active: the Python that has MuJoCo")
+    ap.add_argument("--arm-parked", action="store_true", help="with --relooks active: the D5 condition (the first "
+                    "looks and every re-look rendered with the right arm parked over the board)")
     ap.add_argument("--out", type=Path, help="default outputs/dev_trials/<short sha>-<UTC time>")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--only", help="only case names containing this (as the grader's --only)")
@@ -1064,6 +1375,22 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     if args.max_usd is not None and (not configurations or args.max_usd <= 0):
         raise SystemExit("--max-usd is a positive limit for the AI configurations' calls (--ai)")
 
+    active_mode = args.relooks == "active"
+    if active_mode:
+        if configurations:
+            raise SystemExit("--relooks active: the AI configurations (--ai) are not part of this slice; E decides")
+        if args.passive_relooks is None:
+            raise SystemExit("--relooks active needs --passive-relooks: the passive ladder's renders (the look taken "
+                             "where the table says none, D3, and the E-passive arm of the comparison)")
+        if renderer is None and args.sim_repo is None:
+            raise SystemExit("--relooks active needs --sim-repo (the simulator checkout) to render the looks")
+        if args.look_renders is None:
+            raise SystemExit("--relooks active needs --look-renders: where the looks are rendered")
+        relooks_root = args.passive_relooks
+    else:
+        if args.arm_parked or args.passive_relooks or args.look_renders or args.sim_repo:
+            raise SystemExit("--arm-parked, --passive-relooks, --look-renders and --sim-repo are for --relooks active")
+        relooks_root = Path(args.relooks) if args.relooks else None
     policy = disposition.load_policy()  # rules_v3, spec_v2, split_v0: the defaults
     code_sha = git("rev-parse", "HEAD")
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
@@ -1074,8 +1401,13 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
     calibration = mcal.load()
     prompts = {k: ai.prompt_for(k) for k in configurations}
 
-    renders = Renders(args.cases, args.relooks, args.workers)
+    renders = Renders(args.cases, relooks_root, args.workers)
+    if active_mode:
+        renders.arm_condition = "parked_d5" if args.arm_parked else "rest"
     keys = renders.first_looks(args.only, blurred=not args.no_blur)
+    if active_mode:
+        for folder, _ in keys:
+            renders.check_arm(folder)
     cases = candidates(renders, keys, policy)  # refuses a held-out look
     chosen, allocation = ([x["case_id"] for x in cases], None) if args.sample is None else select_cases(
         cases, args.sample, args.seed)
@@ -1118,7 +1450,18 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
             ai_run = None if not configurations else AIRun(configurations, CountingProvider(guard or provider), store,
                                                            prompts, args.max_calls)
             keep = None if args.sample is None and not args.case_ids else set(chosen)
-            entries = trials(renders, keys, policy, code_sha, keep=keep, ai_run=ai_run)
+            if active_mode:
+                renderer = renderer or SimLookRenderer(args.sim_repo, args.sim_python, args.arm_parked)
+                looks_table = looks_mod.load_looks()
+                server = ActiveLooks(renders, looks_table, renderer, renderer.poses(), renders.arm_condition,
+                                     args.look_renders)
+                passive = trials(renders, keys, policy, code_sha, keep=keep, kept_configurations=ACTIVE_CONFIGURATIONS)
+                entries = trials(renders, keys, policy, code_sha, keep=keep, active=server,
+                                 kept_configurations=ACTIVE_CONFIGURATIONS)
+                annotate(passive)
+                annotate(entries)
+            else:
+                entries = trials(renders, keys, policy, code_sha, keep=keep, ai_run=ai_run)
             record(store, entries, skip=configurations)
             main_figures = score(store, costs, entries)
             store.export_csv(out / "decisions.csv")
@@ -1127,9 +1470,17 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
             print(f"AI spend ${guard.spent_usd:.4f} of --max-usd {guard.limit_usd} "
                   f"(replies without usage: {guard.unpriced})", file=sys.stderr)
     result = report(entries, costs, main_figures)
+    if active_mode:
+        skipped, cut = skip_entries(entries)
+        scores = {}
+        for name, chosen in (("passive", passive), ("skip", skipped)):
+            with DecisionStore.open(out / f"decisions_{name}.sqlite") as other:
+                record(other, chosen)
+                scores[name] = score(other, costs, chosen)
+        result["active"] = active_figures(passive, entries, skipped, cut, scores["passive"], scores["skip"])
     poses = sorted({look.pose for e in entries for look in e.looks})
     meta = {"code_sha": code_sha, "working_tree_dirty": dirty, "cases_dir": str(args.cases),
-            "relooks_dir": None if args.relooks is None else str(args.relooks), "poses_used": poses,
+            "relooks_dir": None if relooks_root is None else str(relooks_root), "poses_used": poses,
             "rules": {"version": policy.rules.version, "sha256": policy.rules.sha256},
             "spec": {"version": policy.spec.version, "sha256": policy.spec.sha256},
             "split": {"version": policy.split.version, "sha256": policy.split.sha256},
@@ -1145,6 +1496,13 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
             "not_run": {k: NOT_RUN_WHY for k in ai.AI_CONFIGURATIONS if k not in configurations},
             "sample": {k: selection[k] for k in ("seed", "sample", "allocation", "candidates")},
             "store": str(out / "decisions.sqlite"), "csv": str(out / "decisions.csv")}
+    if active_mode:
+        sha = hashlib.sha256(json.dumps(server.plans, sort_keys=True).encode()).hexdigest()
+        meta["active"] = {"looks_table": {"version": looks_table.version, "sha256": looks_table.sha256},
+                          "look_plan_version": lp.VERSION, "plan_sha256": sha, "plans": len(server.plans),
+                          "arm_condition": renders.arm_condition, "look_renders": str(args.look_renders),
+                          "passive_relooks": str(args.passive_relooks), "poses": server.poses,
+                          "modelled_time_assumptions": al.ASSUMED, "configurations": list(ACTIVE_CONFIGURATIONS)}
     if configurations:
         meta["ai"] = {"configurations": list(configurations), "model_id": ai_run.provider.model,
                       "effort": ai.EFFORT, "max_tokens": ai.MAX_TOKENS, "cache": ai.CACHE_ENTRY,
@@ -1159,9 +1517,10 @@ def main(argv=None, provider: ai.Provider | None = None) -> int:
           "looks": [look.to_dict() for look in e.looks],
           "decided_looks": {k: len(v) for k, v in e.decisions.items()}} for e in entries], indent=1) + "\n")
     (out / "summary.json").write_text(json.dumps({"meta": meta, **result}, indent=1) + "\n")
-    (out / "tables.md").write_text(markdown(result))
+    tables = markdown(result) + (active_markdown(result["active"]) if active_mode else "")
+    (out / "tables.md").write_text(tables)
     print(json.dumps(meta, indent=1))
-    print(markdown(result))
+    print(tables)
     return 0
 
 

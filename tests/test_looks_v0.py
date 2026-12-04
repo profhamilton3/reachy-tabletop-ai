@@ -17,9 +17,11 @@ def flags(*raised) -> c.Sufficiency:
     return c.Sufficiency(**{**CLEAR, **{name: True for name in raised}})
 
 
-def facts(*, measured_at="IN", orientation="upright", missing=(), **causes) -> lk.LookFacts:
+def facts(*, measured_at="IN", orientation="upright", missing=(), board_lost_under_arm=False,
+          **causes) -> lk.LookFacts:
     return lk.LookFacts(measured_at=measured_at, orientation=orientation, missing=tuple(missing),
-                        causes={flag: frozenset(codes) for flag, codes in causes.items()})
+                        causes={flag: frozenset(codes) for flag, codes in causes.items()},
+                        board_lost_under_arm=board_lost_under_arm)
 
 
 @pytest.fixture(scope="module")
@@ -34,6 +36,10 @@ CASES = [
     ("K3", "R2", ("blurred",), facts(), "close"),
     ("K4", "R2", ("occluded",), facts(occluded={"frame_edge"}), "close"),
     ("K4", "R2", ("occluded",), facts(occluded={"robot_body"}), "reframe"),
+    ("K4b", "R2", ("depth_insufficient",),
+     facts(measured_at=None, board_lost_under_arm=True, depth_insufficient={"no_outline_both_eyes"}), "reframe"),
+    ("K4b", "R2", ("occluded", "depth_insufficient"),
+     facts(board_lost_under_arm=True, occluded={"another_object"}), "reframe"),
     ("K5", "R2", ("occluded",), facts(occluded={"another_object"}), "none"),
     ("K5", "R2", ("occluded",), facts(occluded={"part_moved"}), "none"),
     ("K5", "R2", ("occluded",), facts(occluded={"no_solid_fits"}), "none"),
@@ -66,7 +72,33 @@ def test_every_row_picks_its_look(looks, row, rule, raised, given, action):
 
 
 def test_every_row_is_covered_by_a_case():
-    assert {case[0] for case in CASES} == {f"K{n}" for n in range(1, 15)}
+    assert {case[0] for case in CASES} == {f"K{n}" for n in range(1, 15)} | {"K4b"}
+
+
+def test_a_lost_board_under_the_arm_reframes_and_otherwise_keeps_todays_row(looks):
+    """E1 (owner, 2026-12-03): K4b, before K5; a lost board with no arm over it keeps K7, as before."""
+    lost = dict(measured_at=None, depth_insufficient={"no_outline_both_eyes"})
+    raised = flags("depth_insufficient")
+    under = lk.choose_look(looks, "R2", raised, facts(board_lost_under_arm=True, **lost))
+    assert (under.row, under.action) == ("K4b", "reframe")
+    kept = lk.choose_look(looks, "R2", raised, facts(**lost))
+    assert (kept.row, kept.action) == ("K7", "close")
+    assert list(looks.rows).index("K4b") == list(looks.rows).index("K5") - 1
+
+
+def test_k4b_comes_after_k1_to_k3_and_k4(looks):
+    arm = dict(board_lost_under_arm=True)
+    assert lk.choose_look(looks, "R2", flags("stale"), facts(**arm)).row == "K1"
+    assert lk.choose_look(looks, "R2", flags("blurred"), facts(**arm)).row == "K3"
+    assert lk.choose_look(looks, "R2", flags("occluded"), facts(occluded={"frame_edge"}, **arm)).row == "K4"
+    assert lk.choose_look(looks, "R2", flags("occluded"), facts(occluded={"robot_body"}, **arm)).row == "K4"
+
+
+def test_the_second_k4b_look_escalates_reframe_to_none(looks):
+    args = ("R2", flags("depth_insufficient"), facts(board_lost_under_arm=True, measured_at=None))
+    first = lk.choose_look(looks, *args)
+    assert (first.row, first.action) == ("K4b", "reframe")
+    assert lk.choose_look(looks, *args, previous=first).action == "none"
 
 
 def test_the_first_matching_row_wins(looks):
@@ -122,6 +154,12 @@ def test_facts_come_from_the_analysers_details():
                                                  "depth_insufficient": [{"code": "out_only", "text": "y"}]}}
     given = lk.facts_from_details(details, orientation="upright", missing=("hole",))
     assert given == facts(measured_at="OUT", missing=("hole",), occluded={"frame_edge"}, depth_insufficient={"out_only"})
+    assert not given.board_lost_under_arm
+    under = lk.facts_from_details({**details, "board_arm": {"state": "board_lost_arm_covers"}}, orientation="upright")
+    assert under.board_lost_under_arm
+    for state in ("board_found", "board_lost", "unknown", "not_assessed"):
+        assert not lk.facts_from_details({**details, "board_arm": {"state": state}},
+                                         orientation="upright").board_lost_under_arm
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -138,6 +176,7 @@ def mutate(old: str, new: str) -> str:
 @pytest.mark.parametrize("old, new", [
     ("{default: fresh}", "{default: teleport}"),                       # unknown action
     ("{frame_edge: close, robot_body: reframe}", "{frame_edge: close}"),  # a variant is missing
+    ("  - id: K4b\n", "  - id: K4c\n"),                                  # an unknown row
     ("{default: none}\n  - id: K6", "{default: none, extra: none}\n  - id: K6"),  # an unknown variant
     ("id: K14", "id: K13"),                                            # a row twice
     ("escalation: {close: reframe, reframe: none}", "escalation: {close: reframe}"),
