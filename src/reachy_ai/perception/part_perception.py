@@ -540,9 +540,17 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
     part = part if isinstance(part, Run) else load_run(part)
     reference = reference if isinstance(reference, Run) else load_run(reference)
     reasons = {name: [] for name in c.SUFFICIENCY_FLAGS}
+    causes = {name: [] for name in c.SUFFICIENCY_FLAGS}
+
+    def raise_flag(flag: str, code: str, text: str, **data) -> None:
+        """One reason for `flag`: its sentence, and the cause as data (details["causes"], #128; not the contract)."""
+        reasons[flag].append(text)
+        causes[flag].append({"code": code, "text": text, **data})
+
     details: dict = {"method": METHOD, "part_bundle": {"name": part.name, "sha256": part.sha256},
                      "reference_bundle": {"name": reference.name, "sha256": reference.sha256},
-                     "source": part.shots[0].source, "levels": {}, "measured_at": None}
+                     "source": part.shots[0].source, "levels": {}, "measured_at": None,
+                     "edge_contact": None}
 
     base = level_views(DERIVED_FROM, part, reference, profile_zoom)
     levels = {level: base if level == DERIVED_FROM else
@@ -560,8 +568,9 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
     fit, kind, orientation, why = None, "unknown", "unknown", "no zoom level gave an outline in both eyes"
     bounds, hole, face, colour = None, None, None, None
     if primary is None:
-        reasons["depth_insufficient"].append(why + ": " + "; ".join(
-            p for views in levels.values() for p in views.problems))
+        problems = [p for views in levels.values() for p in views.problems]
+        raise_flag("depth_insufficient", "no_outline_both_eyes", why + ": " + "; ".join(problems),
+                   problems=problems)
     else:
         details["measured_at"] = primary.level
         fits = pg.fit_all(primary.views())
@@ -581,33 +590,39 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
                                 "footprint_mm": [round(longer * 1000, 2), round(shorter * 1000, 2)],
                                 "height_mm": round(fit.height_m * 1000, 2)}
             if bounds["height_mm"] > HEIGHT_BOUND_LIMIT_MM:
-                reasons["depth_insufficient"].append(
-                    f"the height bound {bounds['height_mm']:.1f} mm is over {HEIGHT_BOUND_LIMIT_MM:.0f} mm")
+                raise_flag("depth_insufficient", "height_bound",
+                           f"the height bound {bounds['height_mm']:.1f} mm is over {HEIGHT_BOUND_LIMIT_MM:.0f} mm",
+                           bound_mm=float(bounds["height_mm"]), limit_mm=float(HEIGHT_BOUND_LIMIT_MM))
             if bounds["moved_between_captures_m"] > CAPTURE_MOVE_LIMIT_M:
-                reasons["occluded"].append("the fitted part moved between the two captures")
+                raise_flag("occluded", "part_moved", "the fitted part moved between the two captures",
+                           moved_mm=float(bounds["moved_between_captures_m"]) * 1000.0)
             other = next((levels[level] for level in LEVELS if level != primary.level and levels[level].usable()),
                          None)
             if other is not None:  # a cross-check only: never averaged in
                 check = pg.fit_solid(fit.model, other.views())
                 details["cross_check"] = {"level": other.level, **_fit_record(check)}
         else:
-            reasons["occluded"].append(why)
+            raise_flag("occluded", "no_solid_fits", why, detail=why)
         if primary.level != "IN":
-            reasons["depth_insufficient"].append(
-                "measured at zoom OUT only (IN not usable: " + "; ".join(levels["IN"].problems) + ")")
+            raise_flag("depth_insufficient", "out_only",
+                       "measured at zoom OUT only (IN not usable: " + "; ".join(levels["IN"].problems) + ")",
+                       detail="; ".join(levels["IN"].problems))
 
         worst_other = max((v.silhouette.other_area_px / max(v.silhouette.area_px, 1) for v in primary.views()),
                           default=0.0)
         if worst_other > OTHER_CHANGE_SHARE:
-            reasons["occluded"].append(f"something else on the board changed too ({worst_other:.0%} of the part's "
-                                       "area)")
+            raise_flag("occluded", "another_object",
+                       f"something else on the board changed too ({worst_other:.0%} of the part's area)",
+                       share=float(worst_other))
         hidden = max((v.silhouette.hidden_share for v in primary.views()), default=0.0)
         details["outline_hidden_share"] = round(hidden, 3)
         if hidden > HIDDEN_OUTLINE_LIMIT:
-            reasons["depth_insufficient"].append(
-                f"{hidden:.0%} of the outline runs into dark tape: move the part to the marked spot")
-        if any(v.silhouette.touches_frame for v in primary.views()):
-            reasons["occluded"].append("the part is cut off by the edge of the picture")
+            raise_flag("depth_insufficient", "dark_tape",
+                       f"{hidden:.0%} of the outline runs into dark tape: move the part to the marked spot",
+                       hidden_share=float(hidden))
+        details["edge_contact"] = any(v.silhouette.touches_frame for v in primary.views())
+        if details["edge_contact"]:
+            raise_flag("occluded", "frame_edge", "the part is cut off by the edge of the picture")
 
         widths = [v.silhouette.edge_width_px for v in primary.views() if math.isfinite(v.silhouette.edge_width_px)]
         edge_width = float(np.median(widths)) if widths else None
@@ -615,19 +630,21 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
         details["sharpness"] = {"outline_edge_width_px": None if edge_width is None else round(edge_width, 2),
                                 "board_ratio_to_reference": None if ratio is None else round(ratio, 3)}
         if edge_width is not None and edge_width > BLUR_EDGE_PX:
-            reasons["blurred"].append(f"the part's outline is {edge_width:.1f} px wide (limit {BLUR_EDGE_PX})")
+            raise_flag("blurred", "outline_wide", f"the part's outline is {edge_width:.1f} px wide (limit "
+                       f"{BLUR_EDGE_PX})", edge_width_px=float(edge_width))
         if ratio is not None and ratio < BLUR_SHARPNESS_RATIO:
-            reasons["blurred"].append(f"the board is {ratio:.2f} as sharp as in the reference "
-                                      f"(limit {BLUR_SHARPNESS_RATIO})")
+            raise_flag("blurred", "board_soft", f"the board is {ratio:.2f} as sharp as in the reference "
+                       f"(limit {BLUR_SHARPNESS_RATIO})", ratio=float(ratio))
 
         if fit is not None and orientation == "upright":
             face = top_face(fit)
             visible = top_face_visible(face, primary)
             details["top_face_in_frame"] = round(visible, 3)
             if visible < TOP_FACE_VISIBLE:
-                reasons["feature_not_visible"].append(f"only {visible:.0%} of the top face is in the picture")
+                raise_flag("feature_not_visible", "top_face_out_of_picture",
+                           f"only {visible:.0%} of the top face is in the picture", visible=float(visible))
             if primary.level != "IN":
-                reasons["feature_not_visible"].append("the top face needs zoom IN")
+                raise_flag("feature_not_visible", "needs_zoom_in", "the top face needs zoom IN")
             elif reasons["blurred"]:
                 hole = part_hole.HoleReading("unknown", None, None, 0.0, None, 0, "the picture is blurred")
             else:
@@ -636,11 +653,14 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
         colour = part_colour.observed_colour(colour_samples(primary, face, hole))
 
     if orientation != "upright":
-        reasons["feature_not_visible"].append(
-            f"orientation is {orientation}: the face a hole would be in is not known to be on top")
+        raise_flag("feature_not_visible", "orientation_not_upright",
+                   f"orientation is {orientation}: the face a hole would be in is not known to be on top",
+                   orientation=orientation)
     used = list(part.shots)  # every measured capture, whatever zoom it read back
-    reasons["stale"] += stale_reasons(used)
-    reasons["lens_unverified"] += lens_reasons(used)
+    for text in stale_reasons(used):
+        raise_flag("stale", "stale_frames", text)
+    for text in lens_reasons(used):
+        raise_flag("lens_unverified", "lens_not_read_back", text)
 
     if hole is None:
         hole = part_hole.HoleReading("unknown", None, None, 0.0, None, 0, "the top face was not examined")
@@ -672,7 +692,8 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
                 hole_record["diameter_mm"] = hole_mm
     details["measurement_calibration"] = record
     details.update(shape_reason=why, hole=hole_record, colour=None if colour is None else colour.to_dict(),
-                   flag_reasons={k: v for k, v in reasons.items() if v})
+                   flag_reasons={k: v for k, v in reasons.items() if v},
+                   causes={k: v for k, v in causes.items() if v})
 
     observation = c.Observation(
         kind=kind,

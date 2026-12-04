@@ -499,3 +499,80 @@ def test_the_part_analysis_modules_cannot_command_anything():
                                                          "reachy_ai.reachy_client"))], name
     html = (ROOT / "src" / "reachy_ai" / "web" / "stereo.html").read_text()
     assert 'id="part-box"' in html and "option('part'" in html
+
+
+# --- structured causes (#128): data in the analysis, the contract unchanged -----------------------------
+
+def causes_of(result, flag):
+    return {entry["code"]: entry for entry in result.details["causes"].get(flag, [])}
+
+
+def test_causes_mirror_the_flag_reasons_and_stay_out_of_the_contract(analysed):
+    for name in ("black_111", "black_220_lying", "black_220_tilted"):
+        result = analysed(name)
+        assert set(result.details["causes"]) == set(result.details["flag_reasons"])
+        for flag, reasons in result.details["flag_reasons"].items():
+            assert len(result.details["causes"][flag]) == len(reasons)
+        assert "causes" not in json.dumps(result.observation.to_dict())
+    assert analysed("black_111").details["edge_contact"] is False
+
+
+def test_a_lying_part_and_an_unfitted_tilt_say_why_the_top_face_or_the_shape_is_missing(analysed):
+    lying = causes_of(analysed("black_220_lying"), "feature_not_visible")
+    assert lying["orientation_not_upright"]["orientation"] == "lying"
+    tilted = analysed("black_220_tilted")
+    assert causes_of(tilted, "occluded")["no_solid_fits"]["detail"].startswith("no solid explains")
+    assert causes_of(tilted, "feature_not_visible")["orientation_not_upright"]["orientation"] == "unknown"
+
+
+def test_a_head_that_moved_gives_no_outline_in_both_eyes(reference):
+    def change(meta, entry):
+        entry["neck_deg"]["neck_yaw"] += 3.0
+
+    result = pp.analyse(edit_pairs(part_zip("black_111"), change), reference)
+    assert "no_outline_both_eyes" in causes_of(result, "depth_insufficient")
+    assert result.details["measured_at"] is None
+
+
+def test_a_part_measured_at_out_only_says_so(reference, monkeypatch):
+    real = pp.level_views
+
+    def blanked(level, *args, **kwargs):
+        views = real(level, *args, **kwargs)
+        if level == "IN":
+            views.per_shot, views.problems = [], ["no board pose at IN"]
+        return views
+
+    monkeypatch.setattr(pp, "level_views", blanked)
+    result = pp.analyse(part_zip("black_221"), reference)
+    cause = causes_of(result, "depth_insufficient")["out_only"]
+    assert result.details["measured_at"] == "OUT" and "IN" in cause["detail"]
+    assert causes_of(result, "feature_not_visible")["needs_zoom_in"]
+
+
+@pytest.mark.parametrize("limit, flag, code, key", [
+    ("HIDDEN_OUTLINE_LIMIT", "depth_insufficient", "dark_tape", "hidden_share"),
+    ("HEIGHT_BOUND_LIMIT_MM", "depth_insufficient", "height_bound", "bound_mm"),
+    ("OTHER_CHANGE_SHARE", "occluded", "another_object", "share"),
+    ("CAPTURE_MOVE_LIMIT_M", "occluded", "part_moved", "moved_mm"),
+    ("TOP_FACE_VISIBLE", "feature_not_visible", "top_face_out_of_picture", "visible"),
+])
+def test_each_threshold_cause_carries_its_measured_value(reference, monkeypatch, limit, flag, code, key):
+    monkeypatch.setattr(pp, limit, 2.0 if limit == "TOP_FACE_VISIBLE" else -1.0)
+    entry = causes_of(pp.analyse(part_zip("black_221"), reference), flag)[code]
+    assert isinstance(entry[key], float) and entry["text"]
+
+
+def test_a_part_cut_off_by_the_frame_edge_is_edge_contact(reference, monkeypatch):
+    real = pp.level_views
+
+    def touching(*args, **kwargs):
+        views = real(*args, **kwargs)
+        for view in views.views():
+            object.__setattr__(view.silhouette, "touches_frame", True)
+        return views
+
+    monkeypatch.setattr(pp, "level_views", touching)
+    result = pp.analyse(part_zip("black_221"), reference)
+    assert result.details["edge_contact"] is True
+    assert "frame_edge" in causes_of(result, "occluded")
