@@ -624,6 +624,7 @@ class SimLookRenderer:
         plan_file = out / f"plan-{variant}.json"
         plan_file.write_text(json.dumps(plan, indent=1) + "\n")
         self._run("--out", str(target), "--variants", variant, "--look-plan", str(plan_file), "--segmentation",
+                  *(["--pool"] if variant.startswith("pool_") else []),   # the plan's known cases include the pool
                   *({"parked_d5": ["--arm-parked"], "parked_d5_v1": ["--arm-parked-v1"]}.get(self.arm_condition, [])))
         return target
 

@@ -213,3 +213,12 @@ def test_a_decision_replaced_by_a_referral_is_still_a_valid_decision(active):
         if entry.case_id in active.cut:
             final = entry.decisions["E"][-1]
             assert final.disposition == "remeasure" and type(final).from_dict(final.to_dict()) == final
+
+
+def test_a_pool_variants_plan_is_rendered_with_the_pool_cases_known(tmp_path, monkeypatch):
+    seen = []
+    renderer = trials.SimLookRenderer(tmp_path, "python3", "rest")
+    monkeypatch.setattr(renderer, "_run", lambda *args: seen.append(args) or "")
+    renderer.render({"version": lp.VERSION, "arm": "rest", "looks": []}, "pool_black", tmp_path / "o")
+    renderer.render({"version": lp.VERSION, "arm": "rest", "looks": []}, "black", tmp_path / "o")
+    assert "--pool" in seen[0] and "--pool" not in seen[1]
