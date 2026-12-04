@@ -1308,3 +1308,74 @@ have let E commit. So "right" does not charge for a re-look not taken:
 
 Run outputs: `outputs/dev_trials/22e6303-c0-defs-sample/` (local: `decisions.sqlite`, `summary.json`, `ai.json`,
 `selection.json`, `tables.md`, `rescored.json`).
+
+# Active looks, development results (S5, #132, sim #271; 2026-12-04)
+
+**Development numbers on simulator renders, not results.** 1,176 development cases at reachy-1-2-sim `c46f4e4`
+(MuJoCo 3.11.0), E configuration; held-out combinations refused as before. No tuning (owner F2). One AI run, F-active.
+
+## Frozen before any set render (owner F1, F2)
+
+| item | value |
+|---|---|
+| looks_v0 sha256 | `fcfc9941e595b45f44e011f75dc59a399bebe1050952aa545d8f39a19498667c` |
+| arm at rest | the arm as the sim starts it |
+| d5_parked_v0 (30 % PICK_SAFE to TRANSPORT), deg | shoulder_pitch 11.01, shoulder_roll 0.18, arm_yaw -3.88, elbow_pitch -103.02, forearm_yaw -2.03, wrist_pitch -4.63, wrist_roll 30.46 |
+| d5_parked_v1 (50 % blend), deg | shoulder_pitch 8.88, shoulder_roll -0.61, arm_yaw 4.43, elbow_pitch -107.71, forearm_yaw -1.27, wrist_pitch 4.0, wrist_roll 31.77 |
+| code | `4f0a08c` (v1 run) and `18ec863` (rest and v0 runs; the fix only changes how pool pieces' look plans are rendered, and v1 rendered no active look) |
+
+## Results, three conditions
+
+| figure | arm at rest | parked v0 | parked v1 |
+|---|---|---|---|
+| cases | 1176 | 1176 | 1176 |
+| E-passive: committed (coverage) | 283 (24.1%) | 290 (24.7%) | 0 (0.0%) |
+| E-active: committed (coverage) | 285 (24.2%) | 289 (24.6%) | 0 (0.0%) |
+| E-passive: selective error / mean cost | 0.0% / 0.0349 | 0.0% / 0.0289 | n/a / 0.2755 |
+| E-active: selective error / mean cost | 0.0% / 0.0332 | 0.0% / 0.0298 | n/a / 0.2755 |
+| E-passive: unnecessary referrals | 41 | 34 | 324 |
+| E-active: unnecessary referrals | 39 | 35 | 324 |
+| referrals converted (correct / wrong) | 2 (2 / 0) | 0 (0 / 0) | 0 (0 / 0) |
+| wrong decisions added (acceptance 0) | 0 | 0 | 0 |
+| committed cases lost | 0 | 1 | 0 |
+| skip counterfactual: committed / selective error / mean cost | 270 / 0.0% / 0.0459 | 276 / 0.0% / 0.0408 | 0 / n/a / 0.2551 |
+| looks per case, active / passive (mean) | 2.069 / 2.061 | 2.06 / 2.051 | 2.456 / 2.456 |
+| looks per case, active (histogram) | {'1': 474, '2': 147, '3': 555} | {'1': 479, '2': 148, '3': 549} | {'1': 320, '3': 856} |
+| futile looks (none rows; K4b looks; robot_body false positives) | 831 (831; 0; 0) | 825 (825; 0; 0) | 1392 (1392; 0; 0) |
+| modelled s per look: active plan / passive ladder | 8.57 / 11.0 | 8.56 / 11.0 | 8.0 / 11.0 |
+| modelled s per case, active / passive | 10.88 / 9.8 | 10.78 / 9.68 | 15.2 / 14.38 |
+| A (first look only) commits, of cases | A committed 472 of 1176 | A committed 468 of 1176 | A committed 0 of 1176 |
+
+Figure: `docs/images/s5_risk_coverage.png` (risk-coverage, E-passive and E-active, looks per case in the legend; development only). Parked v1 commits no case, so its selective error is undefined and is drawn at 0.
+
+## What the numbers say
+
+- **Active looks add almost nothing here.** Arm at rest: 2 referrals converted (both correct), 0 wrong decisions added,
+  0 committed cases lost; coverage 24.1 % to 24.2 %. Parked v0: 0 converted, 1 committed case lost (E-passive 290
+  committed, E-active 289), 0 wrong added. Selective error is 0 in all three comparisons that commit.
+- **Most looks are futile.** 831 of the 1,257 re-looks (arm at rest) are looks_v0 `none` rows, which take the passive
+  ladder's look anyway (D3). The skip counterfactual (refer at a `none` row instead of looking again) commits 270
+  against 285, with the same 0 % selective error, so those looks do convert 15 cases, at 11.0 modelled s each.
+- **K4b (reframe after the arm hides the board) was never exercised**: 0 K4b looks in all three conditions. 17 reframe
+  looks happened (arm at rest), from other rows.
+- **d5_parked_v1 hides the board entirely.** The grid finder finds nothing at the first look in any of the 1,176 cases:
+  A commits 0, E commits 0, every case refers (324 unnecessary referrals). It cannot exercise reframe either, because
+  no re-look finds the board (every re-look is a `none` row). This is the failure #138 recorded for the 50 % blend,
+  and F2 forbids changing the pose or thresholds after seeing it, so it is reported as it is.
+- **Modelled time.** An active look is 8.0 to 10.3 s; a passive-ladder look 11.0 s. Per case, active 10.9 s against 9.8 s
+  passive (arm at rest). The durations of the zoom command, the focus lock and a capture are assumptions
+  (ZOOM_COMMAND_S, FOCUS_LOCK_S, CAPTURE_S), not measurements.
+
+## F-active (D8)
+
+F ran on the arm-at-rest active run only (the $3 cap does not cover three conditions). Model claude-opus-5-5,
+prompt_v2 (`4fa6cffd…`), spec_block_v2. 285 calls, **$2.41 of the $3 cap**, no invalid replies. F = E on all 2,433
+decisions and on every look (0 cases with a different look sequence, 0 with a different final decision), 0 wrong.
+Under F3 the **C sample was not run**, because F-active did not differ from E-active on any decision or look.
+F-active was not run on the parked conditions.
+
+## Notes
+
+- To serve a shared look chain when only F asks for a look, `ActiveLooks.serve` follows the first configuration still
+  asking (E first). The skip counterfactual only cuts looks E asked for.
+- Renders and outputs are not committed (`outputs/dev_trials/s5-*`). Report: `scripts/s5_report.py`.
