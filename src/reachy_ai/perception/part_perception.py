@@ -48,6 +48,7 @@ from reachy_ai.perception import measurement_calibration as mcal
 from reachy_ai.perception import part_colour, part_hole
 from reachy_ai.perception import part_geometry as pg
 from reachy_ai.perception import robot_body
+from reachy_ai.perception.stereo_depth import StereoGeometry
 from reachy_ai.reasoner import contract as c
 
 #: v2 (2026-11-28, #84): the robust solid fit (part_geometry.fit_solid: full-precision silhouettes, a height scan
@@ -545,6 +546,26 @@ def robot_body_state(primary) -> dict:
     return robot_body.assess(pose, poses, masks)
 
 
+def board_arm_state(levels: dict, part: Run) -> dict:
+    """K4b: the board's pose in each eye at any zoom (OUT first), and, for an eye that has none, whether the projected
+    arm covers the board's region there (robot_body.board_arm). Sim captures only: the rig that carries the other eye's
+    pose over is the sim's (a robot capture has no per-zoom calibration yet, #28 B), so a robot capture with a lost
+    eye says "unknown"."""
+    first = part.shots[0]
+    poses = {eye: next((views.poses[eye] for views in levels.values() if eye in views.poses), None) for eye in EYES}
+    lenses = {}
+    if first.source == "sim":
+        level = next((lv for lv, views in levels.items() if views.poses), DERIVED_FROM)
+        lenses = {eye: pg.eye_lens("sim", level, eye, first.sim_lens or "distorted") for eye in EYES}
+    rig = None
+    if first.source == "sim":
+        geometry = StereoGeometry("sim", first.sim_lens or "distorted")
+        rig = (geometry.R, geometry.T)
+    arm = next((shot.arm for shot in part.shots if shot.arm is not None), None)
+    shape = first.images[EYES[0]].shape[:2]
+    return robot_body.board_arm(arm, poses, lenses, shape, rig)
+
+
 def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: str | None = None,
             measurement_calibration: bool = True, calibration_file=None) -> PartResult:
     """The observation of one part presentation. `part` and `reference` are bundle paths, bytes or `Run`s;
@@ -674,6 +695,7 @@ def analyse(part, reference, *, bundle_path: str | None = None, profile_zoom: st
         raise_flag("feature_not_visible", "orientation_not_upright",
                    f"orientation is {orientation}: the face a hole would be in is not known to be on top",
                    orientation=orientation)
+    details["board_arm"] = board_arm_state(levels, part)
     robot = robot_body_state(primary)
     details["robot_body"] = robot
     if robot["state"] == "robot_body":

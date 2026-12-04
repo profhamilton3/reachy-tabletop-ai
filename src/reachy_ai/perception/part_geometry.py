@@ -236,6 +236,21 @@ def board_pose_at_zoom(pose: BoardPoseEye, lens: EyeLens, source: str) -> BoardP
     return BoardPoseEye(lens, pose.rvec.copy(), pose.tvec.copy(), pose.rms_px * scale, pose.corners, pose.half_m)
 
 
+def pose_in_other_eye(pose: BoardPoseEye, lens: EyeLens, rotation: np.ndarray, translation: np.ndarray) -> BoardPoseEye:
+    """The board pose of the OTHER eye of the same head pose, from this eye's and the stereo rig (x_right = R x_left
+    + T, as StereoGeometry has it), with `lens` as that eye's lens. For the K4b check only (a board the grid finder
+    lost in one eye): the pose is the rig's, not a fit, and carries this eye's rms."""
+    if lens.eye == pose.lens.eye:
+        raise ValueError(f"the {pose.lens.eye} eye's pose cannot be carried to the {lens.eye} eye: same eye")
+    R, T = np.asarray(rotation, float), np.asarray(translation, float).reshape(3)
+    Rb, tb = pose.rotation, pose.tvec.ravel()
+    if pose.lens.eye == "left":
+        rot, t = R @ Rb, R @ tb + T
+    else:
+        rot, t = R.T @ Rb, R.T @ (tb - T)
+    return BoardPoseEye(lens, cv2.Rodrigues(rot)[0], t.reshape(3, 1), pose.rms_px, pose.corners, pose.half_m)
+
+
 class _AsGeometry:
     """An EyeLens in the form the grid finder takes a sim geometry (it only asks for `source` and `board_lens`)."""
     source = "sim"

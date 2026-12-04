@@ -146,3 +146,72 @@ def test_rest_is_out_of_the_boards_view_and_transport_is_over_it():
     assert max(c.b[2] for c in caps_rest) < 0.30           # the hand rests low
     assert caps_transport[-1].a[2] > 0.15                   # the wrist hovers over the board
     assert abs(caps_transport[-1].b[0]) < 0.12 and abs(caps_transport[-1].b[1]) < 0.12
+
+
+# --- a lost board under the arm (K4b, E1 2026-12-03) -----------------------------------------------------
+
+SIM_RIG = (np.eye(3), np.array([-0.0725, 0.0, 0.0]))     # x_right = R x_left + T, as StereoGeometry("sim")
+
+
+def eye_named(name):
+    pose = top_down_eye()
+    return pg.BoardPoseEye(pg.EyeLens(name, pose.lens.source, pose.lens.distortion, pose.lens.pinhole),
+                           pose.rvec, pose.tvec, pose.rms_px, pose.corners, pose.half_m)
+
+
+def over_board(radius=0.05, at=(0.0, 0.0)):
+    return rb.Capsule("hand", np.array([*at, 0.5]), np.array([*at, 0.5]), radius)
+
+
+def test_the_other_eyes_pose_follows_from_the_stereo_rig_both_ways():
+    left, right_lens = eye_named("left"), eye_named("right").lens
+    right = pg.pose_in_other_eye(left, right_lens, *SIM_RIG)
+    assert right.lens.eye == "right"
+    # the right camera sits 72.5 mm along +x of the left one (the sim's rig: T = -0.0725)
+    assert np.allclose(right.camera_position(), left.camera_position() + (0.0725, 0, 0), atol=1e-9)
+    back = pg.pose_in_other_eye(right, left.lens, *SIM_RIG)
+    assert np.allclose(back.rvec, left.rvec, atol=1e-9) and np.allclose(back.tvec, left.tvec, atol=1e-9)
+
+
+def test_a_pose_cannot_be_carried_to_the_eye_it_already_is():
+    left = eye_named("left")
+    with pytest.raises(ValueError):
+        pg.pose_in_other_eye(left, left.lens, *SIM_RIG)
+
+
+def test_a_board_found_in_both_eyes_needs_no_arm_check():
+    result = rb.board_arm_capsules([over_board()], {"left": eye_named("left"), "right": eye_named("right")},
+                                   {}, (480, 640), SIM_RIG)
+    assert result["state"] == "board_found" and not result["eyes"]["left"]["lost"]
+
+
+def test_a_lost_board_with_the_arm_over_its_region_is_reported_as_covered():
+    lenses = {"left": eye_named("left").lens, "right": eye_named("right").lens}
+    result = rb.board_arm_capsules([over_board()], {"left": eye_named("left"), "right": None}, lenses,
+                                   (480, 640), SIM_RIG)
+    assert result["state"] == "board_lost_arm_covers"
+    right = result["eyes"]["right"]
+    assert right["lost"] and right["pose_from"] == "left" and right["arm_px_on_board"] >= rb.MIN_OVERLAP_PX
+
+
+def test_a_lost_board_with_the_arm_away_from_it_is_just_lost():
+    lenses = {"left": eye_named("left").lens, "right": eye_named("right").lens}
+    result = rb.board_arm_capsules([over_board(at=(2.0, 2.0))], {"left": eye_named("left"), "right": None},
+                                   lenses, (480, 640), SIM_RIG)
+    assert result["state"] == "board_lost" and result["eyes"]["right"]["arm_px_on_board"] == 0
+
+
+def test_a_lost_board_in_both_eyes_or_without_a_rig_is_unknown():
+    lenses = {"left": eye_named("left").lens, "right": eye_named("right").lens}
+    both = rb.board_arm_capsules([over_board()], {"left": None, "right": None}, lenses, (480, 640), SIM_RIG)
+    assert both["state"] == "unknown" and "pose" in both["reason"]
+    no_rig = rb.board_arm_capsules([over_board()], {"left": eye_named("left"), "right": None}, lenses, (480, 640),
+                                   None)
+    assert no_rig["state"] == "unknown" and "stereo" in no_rig["reason"]
+
+
+def test_board_arm_is_unknown_without_joint_angles_and_never_guessed():
+    result = rb.board_arm(None, {"left": eye_named("left"), "right": None}, {}, (480, 640), SIM_RIG)
+    assert result["state"] == "unknown" and "joint" in result["reason"]
+    found = rb.board_arm(None, {"left": eye_named("left"), "right": eye_named("right")}, {}, (480, 640), SIM_RIG)
+    assert found["state"] == "board_found"       # nothing lost, so no arm is needed

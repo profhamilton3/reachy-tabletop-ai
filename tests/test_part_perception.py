@@ -621,3 +621,54 @@ def test_a_robot_body_never_appears_without_a_joint_read(reference, monkeypatch)
     monkeypatch.setattr(pp, "OTHER_CHANGE_SHARE", -1.0)
     result = pp.analyse(part_zip("black_221"), reference)
     assert "robot_body" not in causes_of(result, "occluded") and result.details["robot_body"]["state"] == "unknown"
+
+
+# --- board_arm (K4b, E1 2026-12-03): a board the finder lost in an eye, with the arm projected over it ----
+
+def lose_the_right_eyes_board(monkeypatch):
+    real = pp.pg.fit_board
+
+    def fit(image, lens, source):
+        if lens.eye == "right":
+            raise pp.pg.BoardNotFound("no grid in the right eye (the test hid it)")
+        return real(image, lens, source)
+
+    monkeypatch.setattr(pp.pg, "fit_board", fit)
+
+
+def test_a_board_found_in_both_eyes_says_so(reference):
+    result = pp.analyse(part_zip("black_221"), reference)
+    assert result.details["board_arm"]["state"] == "board_found"
+
+
+def test_a_lost_board_without_arm_joints_is_unknown_and_keeps_todays_flags(reference, monkeypatch):
+    lose_the_right_eyes_board(monkeypatch)
+    result = pp.analyse(part_zip("black_221"), reference)
+    assert result.details["board_arm"]["state"] == "unknown"
+    assert "no_outline_both_eyes" in causes_of(result, "depth_insufficient")
+
+
+def test_a_lost_board_is_checked_against_the_arm_with_the_other_eyes_pose(reference, monkeypatch):
+    lose_the_right_eyes_board(monkeypatch)
+    seen = {}
+
+    def fake(pose, eye_poses, lenses, shape, rig):
+        seen.update(pose=pose, lost=sorted(e for e, p in eye_poses.items() if p is None), shape=shape,
+                    rig=rig, lenses=sorted(lenses))
+        return {"state": "board_lost_arm_covers", "eyes": {}}
+
+    monkeypatch.setattr(pp.robot_body, "board_arm", fake)
+    result = pp.analyse(edit_pairs(part_zip("black_221"), with_arm(ARM_REST)), reference)
+    assert seen["lost"] == ["right"] and seen["pose"].joints_deg["r_elbow_pitch"] == -81.0
+    assert len(seen["shape"]) == 2 and seen["rig"] is not None and "right" in seen["lenses"]
+    assert result.details["board_arm"]["state"] == "board_lost_arm_covers"
+    assert "board_arm" not in json.dumps(result.observation.to_dict())     # the contract is unchanged
+    from reachy_ai.reasoner import looks
+    assert looks.facts_from_details(result.details, orientation="unknown").board_lost_under_arm
+
+
+def test_the_real_projection_runs_on_a_lost_board_and_gives_a_state(reference, monkeypatch):
+    lose_the_right_eyes_board(monkeypatch)
+    result = pp.analyse(edit_pairs(part_zip("black_221"), with_arm(ARM_REST)), reference)
+    assert result.details["board_arm"]["state"] in ("board_lost", "board_lost_arm_covers")
+    assert result.details["board_arm"]["eyes"]["right"]["pose_from"] == "left"
