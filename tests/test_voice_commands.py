@@ -54,7 +54,9 @@ def test_voice_normalize_wake_alias_and_cells():
 
 @pytest.fixture(scope="module")
 def vosk_ready():
-    pytest.importorskip("vosk")
+    v = pytest.importorskip("vosk")
+    if not hasattr(v, "SetLogLevel"):  # a namespace package (the tests/vosk model dir), not the real vosk
+        pytest.skip("real vosk is not installed")
     if not DEFAULT_MODEL_PATH.is_dir():
         pytest.skip("Vosk model not present")
 

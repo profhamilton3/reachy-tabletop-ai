@@ -2,6 +2,7 @@
 passive ladder's look is taken where the table says none (D3), and the new figures are computed. Offline: the
 re-look "renders" are copies of the fixture looks (plumbing, not geometry) made by a fake renderer that checks every
 plan it is given with look_plan.load_plan, as the render script does."""
+import importlib.util
 import json
 import shutil
 import sys
@@ -10,9 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "scripts"), str(Path(__file__).resolve().parent)]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "scripts")]  # not tests/: the vosk model dir shadows vosk
 import run_dev_trials as trials  # noqa: E402
-from test_dev_trials import POSES, lay_out  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "_test_dev_trials_helpers", Path(__file__).resolve().parent / "test_dev_trials.py")
+_helpers = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_helpers)
+POSES, lay_out, Stub = _helpers.POSES, _helpers.lay_out, _helpers.Stub
 
 from reachy_ai.reasoner import active_looks as al  # noqa: E402
 from reachy_ai.reasoner import look_plan as lp  # noqa: E402
@@ -151,7 +157,6 @@ def test_only_f_may_run_as_an_ai_configuration_in_an_active_run(active, tmp_path
 
 
 def test_f_active_is_served_through_the_look_table_and_recorded(active, tmp_path):
-    from test_dev_trials import Stub
     stub = Stub("remeasure")
     out = tmp_path / "f"
     argv = with_out(active, out)
