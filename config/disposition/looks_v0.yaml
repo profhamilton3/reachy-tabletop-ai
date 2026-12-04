@@ -1,0 +1,57 @@
+# looks_v0 (active vision slice 1, #129; design: reachy-1-2-sim docs/design/active-vision-slice1.md section 3).
+# The first row that matches wins; its id is recorded with the look. The row CONDITIONS are in
+# src/reachy_ai/reasoner/looks.py (no language model); this file holds the version, each row's look and the
+# second-look escalation, and its sha256 is the hash recorded with every run (D7: it joins the policy freeze, fixed
+# before any held-out run). Written and tuned on development cases only. Not frozen.
+#
+# Looks: none (take no active look), fresh (same pose, command the zoom again, new pair), close (aim at the part's
+# cell, zoom OUT then IN, refocus), reframe (the close pose with a fixed yaw offset, zoom IN, focus lock).
+version: looks_v0
+frozen: false
+
+rows:
+  - id: K1
+    when: "stale raised"
+    looks: {default: fresh}
+  - id: K2
+    when: "lens_unverified raised"
+    looks: {default: fresh}
+  - id: K3
+    when: "blurred raised"
+    looks: {default: close}
+  - id: K4
+    when: "occluded, caused by the frame edge / the robot's body"
+    looks: {frame_edge: close, robot_body: reframe}
+  - id: K5
+    when: "occluded, caused by another object, the part moving, or no solid fitting"
+    looks: {default: none}
+  - id: K6
+    when: "feature_not_visible: upright with the top face out of the picture / orientation not upright"
+    looks: {top_face_out_of_picture: close, orientation_not_upright: none}
+  - id: K7
+    when: "depth_insufficient: measured at OUT only, no IN board pose, or no outline in both eyes"
+    looks: {default: close}
+  - id: K8
+    when: "depth_insufficient: over 30% of the outline against dark tape, or a height bound over 12 mm at IN"
+    looks: {default: none}
+  - id: K9
+    when: "R6: orientation lying or rotated / orientation unknown"
+    looks: {lying_or_rotated: none, unknown: close}
+  - id: K10
+    when: "R10 (a missing measurement)"
+    looks: {default: close}
+  - id: K11
+    when: "R3 (height straddles the class boundary) or R11 (hole unknown on an upright part)"
+    looks: {default: close}
+  - id: K12
+    when: "R7 straddle: measured at IN (D4: optional stopping) / at OUT only"
+    looks: {measured_at_in: none, measured_at_out_only: close}
+  - id: K13
+    when: "R8 (inconsistent with the expected design); its result stands as measured"
+    looks: {default: close}
+  - id: K14
+    when: "anything else"
+    looks: {default: none}
+
+# The same row firing again after a look: close becomes reframe, reframe becomes none.
+escalation: {close: reframe, reframe: none}
