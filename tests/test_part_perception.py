@@ -576,3 +576,48 @@ def test_a_part_cut_off_by_the_frame_edge_is_edge_contact(reference, monkeypatch
     result = pp.analyse(part_zip("black_221"), reference)
     assert result.details["edge_contact"] is True
     assert "frame_edge" in causes_of(result, "occluded")
+
+
+# --- the robot_body cause (S1b): the arm projected from the recorded joint angles ------------------------
+
+def with_arm(joints):
+    def change(meta, entry):
+        meta["arm_context"] = {"joints_deg": dict(joints), "source": "test"}
+    return change
+
+
+ARM_REST = {"r_shoulder_pitch": 10.5, "r_shoulder_roll": 15.0, "r_arm_yaw": -55.0, "r_elbow_pitch": -81.0,
+            "r_forearm_yaw": 84.5, "r_wrist_pitch": -4.5, "r_wrist_roll": -17.5, "r_gripper": 20.0}
+
+
+def test_a_bundle_without_arm_joints_says_unknown_for_the_robot_body(reference):
+    result = pp.analyse(part_zip("black_221"), reference)
+    assert result.details["robot_body"]["state"] == "unknown"
+    assert all(entry["code"] != "robot_body" for flag in result.details["causes"].values() for entry in flag)
+
+
+def test_an_arm_at_rest_is_clear_of_the_part_and_adds_no_cause(reference):
+    result = pp.analyse(edit_pairs(part_zip("black_221"), with_arm(ARM_REST)), reference)
+    assert result.details["robot_body"]["state"] == "clear"
+    assert all(entry["code"] != "robot_body" for flag in result.details["causes"].values() for entry in flag)
+
+
+def test_an_arm_over_the_part_is_a_cause_only_of_a_flag_already_raised(reference, monkeypatch):
+    fake = {"state": "robot_body", "eyes": {"left": {"overlap_px": 90}, "right": {"overlap_px": 70}},
+            "arm_deg": ARM_REST}
+    monkeypatch.setattr(pp.robot_body, "assess", lambda *args, **kwargs: fake)
+    clear = pp.analyse(edit_pairs(part_zip("black_221"), with_arm(ARM_REST)), reference)
+    assert "occluded" not in clear.details["causes"]                       # no flag, so no cause is invented
+    monkeypatch.setattr(pp, "OTHER_CHANGE_SHARE", -1.0)                    # now something else changed: occluded
+    flagged = pp.analyse(edit_pairs(part_zip("black_221"), with_arm(ARM_REST)), reference)
+    entry = causes_of(flagged, "occluded")["robot_body"]
+    assert entry["overlap_px"] == {"left": 90, "right": 70} and entry["text"]
+    assert "another_object" in causes_of(flagged, "occluded")              # the other cause is kept, not replaced
+    assert flagged.details["robot_body"]["state"] == "robot_body"
+    assert "robot_body" not in json.dumps(flagged.observation.to_dict())   # the contract is unchanged
+
+
+def test_a_robot_body_never_appears_without_a_joint_read(reference, monkeypatch):
+    monkeypatch.setattr(pp, "OTHER_CHANGE_SHARE", -1.0)
+    result = pp.analyse(part_zip("black_221"), reference)
+    assert "robot_body" not in causes_of(result, "occluded") and result.details["robot_body"]["state"] == "unknown"
